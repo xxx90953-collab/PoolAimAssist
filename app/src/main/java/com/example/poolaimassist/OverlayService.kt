@@ -431,6 +431,7 @@ class OverlayService : Service() {
         }
 
         val rgba = Mat(smallHeight, smallWidth, CvType.CV_8UC4)
+        val rgb = Mat()
         val lab = Mat()
         val mask = Mat()
         val cleaned = Mat()
@@ -451,8 +452,15 @@ class OverlayService : Service() {
         try {
             rgba.put(0, 0, packed)
 
+            // Convert ImageReader's four-channel RGBA frame to RGB first.
             Imgproc.cvtColor(
                 rgba,
+                rgb,
+                Imgproc.COLOR_RGBA2RGB
+            )
+
+            Imgproc.cvtColor(
+                rgb,
                 lab,
                 Imgproc.COLOR_RGB2Lab
             )
@@ -640,6 +648,7 @@ class OverlayService : Service() {
             return null
         } finally {
             rgba.release()
+            rgb.release()
             lab.release()
             mask.release()
             cleaned.release()
