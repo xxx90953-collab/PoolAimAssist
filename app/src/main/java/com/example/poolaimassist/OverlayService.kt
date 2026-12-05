@@ -1,4 +1,3 @@
-
 package com.example.poolaimassist
 
 import android.app.Activity
@@ -31,7 +30,6 @@ import android.view.View
 import android.view.WindowManager
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.sqrt
 
 class OverlayService : Service() {
 
@@ -57,10 +55,17 @@ class OverlayService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
 
-    @Volatile private var lastBallX = Float.NaN
-    @Volatile private var lastBallY = Float.NaN
+    @Volatile
+    private var lastBallX = Float.NaN
 
-    @Volatile private var tableBounds: TableBounds? = null
+    @Volatile
+    private var lastBallY = Float.NaN
+
+    @Volatile
+    private var tableBounds: TableBounds? = null
+
+    @Volatile
+    private var frameBusy = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -69,7 +74,12 @@ class OverlayService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+
         try {
+            if (projection != null) {
+                return START_NOT_STICKY
+            }
+
             createNotification()
 
             val resultCode = intent?.getIntExtra(
@@ -77,22 +87,27 @@ class OverlayService : Service() {
                 Activity.RESULT_CANCELED
             ) ?: Activity.RESULT_CANCELED
 
-            val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
-                intent.getParcelableExtra(
-                    "extra_result_data",
-                    Intent::class.java
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                intent.getParcelableExtra("extra_result_data")
-            }
+            val data: Intent? =
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent?.getParcelableExtra(
+                        "extra_result_data",
+                        Intent::class.java
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent?.getParcelableExtra(
+                        "extra_result_data"
+                    )
+                }
 
             if (resultCode != Activity.RESULT_OK || data == null) {
+                Log.e(TAG, "Screen capture permission missing")
                 stopSelf()
                 return START_NOT_STICKY
             }
 
             if (!Settings.canDrawOverlays(this)) {
+                Log.e(TAG, "Overlay permission missing")
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -103,19 +118,29 @@ class OverlayService : Service() {
             (getSystemService(WINDOW_SERVICE) as WindowManager)
                 .defaultDisplay.getRealMetrics(metrics)
 
-            captureThread = HandlerThread("PoolAimCapture").also {
+            captureThread = HandlerThread(
+                "PoolAimCapture"
+            ).also {
                 it.start()
             }
 
-            captureHandler = Handler(captureThread!!.looper)
+            captureHandler = Handler(
+                captureThread!!.looper
+            )
 
             val manager = getSystemService(
                 Context.MEDIA_PROJECTION_SERVICE
             ) as MediaProjectionManager
 
-            projection = manager.getMediaProjection(resultCode, data)
+            projection = manager.getMediaProjection(
+                resultCode,
+                data
+            )
 
-            val activeProjection = projection ?: run {
+            val activeProjection = projection
+
+            if (activeProjection == null) {
+                Log.e(TAG, "MediaProjection unavailable")
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -139,40 +164,30 @@ class OverlayService : Service() {
 
             imageReader?.setOnImageAvailableListener(
                 { reader ->
+
+                    if (frameBusy) {
+                        return@setOnImageAvailableListener
+                    }
+
+                    frameBusy = true
+
                     var image: Image? = null
 
                     try {
                         image = reader.acquireLatestImage()
 
                         if (image != null) {
-                            val bounds = findTableBounds(image)
-                            tableBounds = bounds
-
-                            if (bounds != null) {
-                                val point = findWhiteBallCandidate(
-                                    image,
-                                    bounds
-                                )
-
-                                if (point != null) {
-                                    lastBallX = point.first
-                                    lastBallY = point.second
-                                } else {
-                                    lastBallX = Float.NaN
-                                    lastBallY = Float.NaN
-                                }
-                            } else {
-                                lastBallX = Float.NaN
-                                lastBallY = Float.NaN
-                            }
-
-                            overlay?.postInvalidate()
+                            analyzeFrame(image)
                         }
+
                     } catch (e: Exception) {
                         Log.e(TAG, "Frame analysis failed", e)
+
                     } finally {
                         image?.close()
+                        frameBusy = false
                     }
+
                 },
                 captureHandler
             )
@@ -189,6 +204,7 @@ class OverlayService : Service() {
             )
 
             showOverlay()
+
             Log.i(TAG, "Screen capture started")
 
         } catch (e: Exception) {
@@ -199,7 +215,39 @@ class OverlayService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun findTableBounds(image: Image): TableBounds? {
+    private fun analyzeFrame(image: Image) {
+
+        val bounds = findTableBounds(image)
+
+        tableBounds = bounds
+
+        if (bounds != null) {
+
+            val point = findWhiteBallCandidate(
+                image,
+                bounds
+            )
+
+            if (point != null) {
+                lastBallX = point.first
+                lastBallY = point.second
+            } else {
+                lastBallX = Float.NaN
+                lastBallY = Float.NaN
+            }
+
+        } else {
+            lastBallX = Float.NaN
+            lastBallY = Float.NaN
+        }
+
+        overlay?.postInvalidate()
+    }
+
+    private fun findTableBounds(
+        image: Image
+    ): TableBounds? {
+
         val plane = image.planes[0]
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
@@ -216,15 +264,22 @@ class OverlayService : Service() {
 
         val hsv = FloatArray(3)
 
-        for (y in (height * 0.12f).toInt() until
-            (height * 0.92f).toInt() step 8
-        ) {
-            for (x in (width * 0.04f).toInt() until
-                (width * 0.96f).toInt() step 8
-            ) {
-                val index = y * rowStride + x * pixelStride
+        val startY = (height * 0.12f).toInt()
+        val endY = (height * 0.92f).toInt()
 
-                if (index < 0 || index + 2 >= buffer.limit()) {
+        val startX = (width * 0.04f).toInt()
+        val endX = (width * 0.96f).toInt()
+
+        for (y in startY until endY step 8) {
+
+            for (x in startX until endX step 8) {
+
+                val index =
+                    y * rowStride + x * pixelStride
+
+                if (index < 0 ||
+                    index + 2 >= buffer.limit()
+                ) {
                     continue
                 }
 
@@ -250,16 +305,24 @@ class OverlayService : Service() {
             }
         }
 
-        if (count < 500 || maxX <= minX || maxY <= minY) {
+        if (count < 500 ||
+            maxX <= minX ||
+            maxY <= minY
+        ) {
             return null
         }
 
         val boxWidth = maxX - minX
         val boxHeight = maxY - minY
 
-        val ratio = boxWidth.toFloat() / boxHeight.toFloat()
-        val area = boxWidth.toLong() * boxHeight.toLong()
-        val screenArea = width.toLong() * height.toLong()
+        val ratio =
+            boxWidth.toFloat() / boxHeight.toFloat()
+
+        val area =
+            boxWidth.toLong() * boxHeight.toLong()
+
+        val screenArea =
+            width.toLong() * height.toLong()
 
         if (ratio !in 1.1f..2.5f ||
             area < screenArea * 0.10
@@ -290,8 +353,10 @@ class OverlayService : Service() {
 
         val left = bounds.left.toInt().coerceAtLeast(0)
         val top = bounds.top.toInt().coerceAtLeast(0)
+
         val right = bounds.right.toInt()
             .coerceAtMost(image.width - 1)
+
         val bottom = bounds.bottom.toInt()
             .coerceAtMost(image.height - 1)
 
@@ -306,17 +371,24 @@ class OverlayService : Service() {
         }
 
         val total = gridWidth * gridHeight
+
         val white = BooleanArray(total)
         val visited = BooleanArray(total)
 
         for (gy in 0 until gridHeight) {
+
             val y = top + gy * SAMPLE_STEP
 
             for (gx in 0 until gridWidth) {
-                val x = left + gx * SAMPLE_STEP
-                val index = y * rowStride + x * pixelStride
 
-                if (index < 0 || index + 2 >= buffer.limit()) {
+                val x = left + gx * SAMPLE_STEP
+
+                val index =
+                    y * rowStride + x * pixelStride
+
+                if (index < 0 ||
+                    index + 2 >= buffer.limit()
+                ) {
                     continue
                 }
 
@@ -336,9 +408,11 @@ class OverlayService : Service() {
         val queue = IntArray(total)
 
         var bestScore = Float.NEGATIVE_INFINITY
+
         var bestPoint: Pair<Float, Float>? = null
 
         for (start in 0 until total) {
+
             if (!white[start] || visited[start]) {
                 continue
             }
@@ -350,31 +424,40 @@ class OverlayService : Service() {
             visited[start] = true
 
             var count = 0
-            var minX = gridWidth
-            var maxX = 0
-            var minY = gridHeight
-            var maxY = 0
+
+            var minGX = gridWidth
+            var maxGX = 0
+            var minGY = gridHeight
+            var maxGY = 0
+
             var sumX = 0L
             var sumY = 0L
 
             while (head < tail) {
+
                 val current = queue[head++]
+
                 val gx = current % gridWidth
                 val gy = current / gridWidth
 
                 count++
 
-                minX = min(minX, gx)
-                maxX = max(maxX, gx)
-                minY = min(minY, gy)
-                maxY = max(maxY, gy)
+                minGX = min(minGX, gx)
+                maxGX = max(maxGX, gx)
+
+                minGY = min(minGY, gy)
+                maxGY = max(maxGY, gy)
 
                 sumX += gx.toLong()
                 sumY += gy.toLong()
 
                 for (dy in -1..1) {
+
                     for (dx in -1..1) {
-                        if (dx == 0 && dy == 0) continue
+
+                        if (dx == 0 && dy == 0) {
+                            continue
+                        }
 
                         val nx = gx + dx
                         val ny = gy + dy
@@ -385,9 +468,12 @@ class OverlayService : Service() {
                             continue
                         }
 
-                        val next = ny * gridWidth + nx
+                        val next =
+                            ny * gridWidth + nx
 
-                        if (white[next] && !visited[next]) {
+                        if (white[next] &&
+                            !visited[next]
+                        ) {
                             visited[next] = true
                             queue[tail++] = next
                         }
@@ -395,27 +481,41 @@ class OverlayService : Service() {
                 }
             }
 
-            val boxWidth = maxX - minX + 1
-            val boxHeight = maxY - minY + 1
+            val boxWidth = maxGX - minGX + 1
+            val boxHeight = maxGY - minGY + 1
 
-            if (count < 15 || count > 220) continue
-            if (boxWidth < 5 || boxHeight < 5) continue
+            if (count < 15 || count > 220) {
+                continue
+            }
 
-            val ratio = boxWidth.toFloat() / boxHeight.toFloat()
+            if (boxWidth < 5 || boxHeight < 5) {
+                continue
+            }
 
-            if (ratio !in 0.65f..1.35f) continue
+            val ratio =
+                boxWidth.toFloat() / boxHeight.toFloat()
 
-            val fill = count.toFloat() / (boxWidth * boxHeight)
+            if (ratio !in 0.65f..1.35f) {
+                continue
+            }
 
-            if (fill < 0.35f) continue
+            val fill =
+                count.toFloat() / (boxWidth * boxHeight)
+
+            if (fill < 0.35f) {
+                continue
+            }
 
             val centerX =
-                left + (sumX.toFloat() / count) * SAMPLE_STEP
+                left +
+                (sumX.toFloat() / count) * SAMPLE_STEP
 
             val centerY =
-                top + (sumY.toFloat() / count) * SAMPLE_STEP
+                top +
+                (sumY.toFloat() / count) * SAMPLE_STEP
 
-            val score = fill + 1f / (1f + count.toFloat())
+            val score =
+                fill + 1f / (1f + count.toFloat())
 
             if (score > bestScore) {
                 bestScore = score
@@ -427,7 +527,9 @@ class OverlayService : Service() {
     }
 
     private fun createNotification() {
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Pool Aim Assist",
@@ -455,23 +557,33 @@ class OverlayService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
+
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            startForeground(
+                NOTIFICATION_ID,
+                notification
+            )
         }
     }
 
     private fun showOverlay() {
+
         windowManager = getSystemService(
             WINDOW_SERVICE
         ) as WindowManager
 
         val view = AimOverlayView(this) {
-            Triple(lastBallX, lastBallY, tableBounds)
+            Triple(
+                lastBallX,
+                lastBallY,
+                tableBounds
+            )
         }
 
         val params = WindowManager.LayoutParams(
@@ -487,23 +599,45 @@ class OverlayService : Service() {
         params.gravity = Gravity.TOP or Gravity.START
 
         windowManager?.addView(view, params)
+
         overlay = view
     }
 
     override fun onDestroy() {
-        try {
-            imageReader?.setOnImageAvailableListener(null, null)
-            virtualDisplay?.release()
-            imageReader?.close()
 
+        try {
+            imageReader?.setOnImageAvailableListener(
+                null,
+                null
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Listener cleanup failed", e)
+        }
+
+        try {
+            virtualDisplay?.release()
+        } catch (e: Exception) {
+            Log.e(TAG, "Display cleanup failed", e)
+        }
+
+        try {
+            imageReader?.close()
+        } catch (e: Exception) {
+            Log.e(TAG, "ImageReader cleanup failed", e)
+        }
+
+        try {
             overlay?.let {
                 windowManager?.removeView(it)
             }
-
-            projection?.stop()
-
         } catch (e: Exception) {
-            Log.e(TAG, "Cleanup failed", e)
+            Log.e(TAG, "Overlay cleanup failed", e)
+        }
+
+        try {
+            projection?.stop()
+        } catch (e: Exception) {
+            Log.e(TAG, "Projection cleanup failed", e)
         }
 
         virtualDisplay = null
@@ -511,9 +645,13 @@ class OverlayService : Service() {
         overlay = null
         windowManager = null
         projection = null
+
         tableBounds = null
+        lastBallX = Float.NaN
+        lastBallY = Float.NaN
 
         captureThread?.quitSafely()
+
         captureThread = null
         captureHandler = null
 
@@ -550,11 +688,13 @@ class OverlayService : Service() {
         }
 
         override fun onDraw(canvas: Canvas) {
+
             super.onDraw(canvas)
 
             val (ballX, ballY, bounds) = getData()
 
             if (bounds != null) {
+
                 canvas.drawRect(
                     bounds.left,
                     bounds.top,
@@ -565,6 +705,7 @@ class OverlayService : Service() {
             }
 
             if (ballX.isFinite() && ballY.isFinite()) {
+
                 canvas.drawCircle(
                     ballX,
                     ballY,
@@ -594,7 +735,9 @@ class OverlayService : Service() {
                     52f,
                     textPaint
                 )
+
             } else {
+
                 canvas.drawText(
                     "Searching for table and ball...",
                     24f,
