@@ -266,6 +266,8 @@ class OverlayService : Service() {
         image: Image
     ): TableBounds? {
 
+        // Find the largest connected region of table-cloth-like pixels.
+        // This avoids combining unrelated colored items across the screen.
         val plane = image.planes[0]
         val buffer = plane.buffer
         val pixelStride = plane.pixelStride
@@ -273,33 +275,29 @@ class OverlayService : Service() {
 
         val width = image.width
         val height = image.height
+        val step = 6
 
-        var minX = width
-        var minY = height
-        var maxX = 0
-        var maxY = 0
-        var count = 0
+        val startX = (width * 0.03f).toInt()
+        val endX = (width * 0.97f).toInt()
+        val startY = (height * 0.10f).toInt()
+        val endY = (height * 0.94f).toInt()
 
+        val gridWidth = (endX - startX + step - 1) / step
+        val gridHeight = (endY - startY + step - 1) / step
+
+        if (gridWidth < 10 || gridHeight < 10) return null
+
+        val total = gridWidth * gridHeight
+        val cloth = BooleanArray(total)
         val hsv = FloatArray(3)
 
-        val startY = (height * 0.12f).toInt()
-        val endY = (height * 0.92f).toInt()
+        for (gy in 0 until gridHeight) {
+            val y = startY + gy * step
+            for (gx in 0 until gridWidth) {
+                val x = startX + gx * step
+                val index = y * rowStride + x * pixelStride
 
-        val startX = (width * 0.04f).toInt()
-        val endX = (width * 0.96f).toInt()
-
-        for (y in startY until endY step 8) {
-
-            for (x in startX until endX step 8) {
-
-                val index =
-                    y * rowStride + x * pixelStride
-
-                if (index < 0 ||
-                    index + 2 >= buffer.limit()
-                ) {
-                    continue
-                }
+                if (index < 0 || index + 2 >= buffer.limit()) continue
 
                 val r = buffer.get(index).toInt() and 0xFF
                 val g = buffer.get(index + 1).toInt() and 0xFF
@@ -307,55 +305,115 @@ class OverlayService : Service() {
 
                 Color.RGBToHSV(r, g, b, hsv)
 
-                val tableColor =
-                    hsv[1] > 0.25f &&
-                    hsv[2] > 0.12f &&
-                    hsv[2] < 0.90f &&
+                cloth[gy * gridWidth + gx] =
+                    hsv[1] >= 0.28f &&
+                    hsv[2] in 0.12f..0.92f &&
                     hsv[0] in 65f..250f
-
-                if (tableColor) {
-                    minX = min(minX, x)
-                    minY = min(minY, y)
-                    maxX = max(maxX, x)
-                    maxY = max(maxY, y)
-                    count++
-                }
             }
         }
 
-        if (count < 500 ||
-            maxX <= minX ||
-            maxY <= minY
-        ) {
-            return null
+        val visited = BooleanArray(total)
+        val queue = IntArray(total)
+
+        var bestScore = Float.NEGATIVE_INFINITY
+        var bestLeft = 0
+        var bestTop = 0
+        var bestRight = 0
+        var bestBottom = 0
+        var found = false
+
+        for (start in 0 until total) {
+            if (!cloth[start] || visited[start]) continue
+
+            var head = 0
+            var tail = 0
+            queue[tail++] = start
+            visited[start] = true
+
+            var count = 0
+            var minGX = gridWidth
+            var maxGX = -1
+            var minGY = gridHeight
+            var maxGY = -1
+
+            while (head < tail) {
+                val current = queue[head++]
+                val gx = current % gridWidth
+                val gy = current / gridWidth
+
+                count++
+                minGX = min(minGX, gx)
+                maxGX = max(maxGX, gx)
+                minGY = min(minGY, gy)
+                maxGY = max(maxGY, gy)
+
+                for (dy in -1..1) {
+                    for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
+
+                        val nx = gx + dx
+                        val ny = gy + dy
+                        if (nx !in 0 until gridWidth ||
+                            ny !in 0 until gridHeight
+                        ) continue
+
+                        val next = ny * gridWidth + nx
+                        if (cloth[next] && !visited[next]) {
+                            visited[next] = true
+                            queue[tail++] = next
+                        }
+                    }
+                }
+            }
+
+            if (count < 120) continue
+
+            val boxWidth = maxGX - minGX + 1
+            val boxHeight = maxGY - minGY + 1
+            if (boxWidth <= 0 || boxHeight <= 0) continue
+
+            val ratio = boxWidth.toFloat() / boxHeight.toFloat()
+            val boxArea = boxWidth * boxHeight
+            val screenGridArea = gridWidth.toLong() * gridHeight.toLong()
+            val areaFraction = boxArea.toDouble() / screenGridArea.toDouble()
+            val fill = count.toFloat() / boxArea.toFloat()
+
+            // Reject small controls and thin colored elements.
+            if (ratio !in 1.20f..2.45f ||
+                areaFraction !in 0.07..0.62 ||
+                fill < 0.28f
+            ) continue
+
+            val score = boxArea.toFloat() * fill
+            if (score > bestScore) {
+                bestScore = score
+                bestLeft = minGX
+                bestTop = minGY
+                bestRight = maxGX
+                bestBottom = maxGY
+                found = true
+            }
         }
 
-        val boxWidth = maxX - minX
-        val boxHeight = maxY - minY
+        if (!found) return null
 
-        val ratio =
-            boxWidth.toFloat() / boxHeight.toFloat()
+        val rawLeft = startX + bestLeft * step
+        val rawTop = startY + bestTop * step
+        val rawRight = startX + bestRight * step
+        val rawBottom = startY + bestBottom * step
 
-        val area =
-            boxWidth.toLong() * boxHeight.toLong()
+        val boxWidth = (rawRight - rawLeft).toFloat()
+        val boxHeight = (rawBottom - rawTop).toFloat()
 
-        val screenArea =
-            width.toLong() * height.toLong()
-
-        if (ratio !in 1.1f..2.5f ||
-            area < screenArea * 0.10
-        ) {
-            return null
-        }
-
-        val padX = boxWidth * 0.025f
-        val padY = boxHeight * 0.025f
+        // Add a small margin around the detected cloth to include its rails.
+        val padX = boxWidth * 0.08f
+        val padY = boxHeight * 0.08f
 
         return TableBounds(
-            left = max(0f, minX - padX),
-            top = max(0f, minY - padY),
-            right = min(width.toFloat(), maxX + padX),
-            bottom = min(height.toFloat(), maxY + padY)
+            left = max(0f, rawLeft - padX),
+            top = max(0f, rawTop - padY),
+            right = min(width.toFloat(), rawRight + padX),
+            bottom = min(height.toFloat(), rawBottom + padY)
         )
     }
 
