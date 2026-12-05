@@ -26,6 +26,12 @@ import android.view.WindowManager
 
 class OverlayService : Service() {
 
+    companion object {
+        private const val TAG = "PoolAimAssist"
+        private const val CHANNEL_ID = "pool_aim_assist"
+        private const val NOTIFICATION_ID = 1001
+    }
+
     private var projection: MediaProjection? = null
     private var overlay: View? = null
     private var windowManager: WindowManager? = null
@@ -37,7 +43,9 @@ class OverlayService : Service() {
         flags: Int,
         startId: Int
     ): Int {
+
         try {
+            // تشغيل الإشعار أولاً
             createNotification()
 
             val resultCode = intent?.getIntExtra(
@@ -45,20 +53,27 @@ class OverlayService : Service() {
                 Activity.RESULT_CANCELED
             ) ?: Activity.RESULT_CANCELED
 
-            val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
-                intent?.getParcelableExtra(
-                    "extra_result_data",
-                    Intent::class.java
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                intent?.getParcelableExtra("extra_result_data")
+            val data: Intent? =
+                if (Build.VERSION.SDK_INT >= 33) {
+                    intent?.getParcelableExtra(
+                        "extra_result_data",
+                        Intent::class.java
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent?.getParcelableExtra("extra_result_data")
+                }
+
+            // التأكد من موافقة المستخدم
+            if (resultCode != Activity.RESULT_OK || data == null) {
+                Log.e(TAG, "Screen capture permission missing")
+                stopSelf()
+                return START_NOT_STICKY
             }
 
-            // هذا هو التصحيح المهم:
-            // RESULT_OK يعني أن المستخدم وافق.
-            if (resultCode != Activity.RESULT_OK || data == null) {
-                Log.e("PoolAimAssist", "Screen capture permission missing")
+            // التأكد من صلاحية الظهور فوق التطبيقات
+            if (!Settings.canDrawOverlays(this)) {
+                Log.e(TAG, "Overlay permission not granted")
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -70,7 +85,7 @@ class OverlayService : Service() {
             projection = manager.getMediaProjection(resultCode, data)
 
             if (projection == null) {
-                Log.e("PoolAimAssist", "MediaProjection is null")
+                Log.e(TAG, "MediaProjection is null")
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -78,7 +93,7 @@ class OverlayService : Service() {
             projection?.registerCallback(
                 object : MediaProjection.Callback() {
                     override fun onStop() {
-                        Log.e("PoolAimAssist", "Projection stopped")
+                        Log.e(TAG, "Screen capture stopped")
                         stopSelf()
                     }
                 },
@@ -87,8 +102,10 @@ class OverlayService : Service() {
 
             showOverlay()
 
+            Log.d(TAG, "Service started successfully")
+
         } catch (e: Exception) {
-            Log.e("PoolAimAssist", "Startup error", e)
+            Log.e(TAG, "Service startup failed", e)
             stopSelf()
         }
 
@@ -96,50 +113,46 @@ class OverlayService : Service() {
     }
 
     private fun createNotification() {
-        val channelId = "pool_aim_assist"
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
-                channelId,
+                CHANNEL_ID,
                 "Pool Aim Assist",
                 NotificationManager.IMPORTANCE_LOW
             )
 
-            getSystemService(NotificationManager::class.java)
-                .createNotificationChannel(channel)
+            val notificationManager =
+                getSystemService(NotificationManager::class.java)
+
+            notificationManager.createNotificationChannel(channel)
         }
 
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, channelId)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
+        val builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                @Suppress("DEPRECATION")
+                Notification.Builder(this)
+            }
 
         val notification = builder
             .setContentTitle("Pool Aim Assist")
             .setContentText("Aim guide is running")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setOngoing(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
-                1,
+                NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
         } else {
-            startForeground(1, notification)
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
 
     private fun showOverlay() {
-        if (!Settings.canDrawOverlays(this)) {
-            Log.e("PoolAimAssist", "Overlay permission not granted")
-            stopSelf()
-            return
-        }
-
         windowManager =
             getSystemService(WINDOW_SERVICE) as WindowManager
 
@@ -147,7 +160,7 @@ class OverlayService : Service() {
 
             private val paint = Paint().apply {
                 color = Color.GREEN
-                strokeWidth = 5f
+                strokeWidth = 6f
                 style = Paint.Style.STROKE
                 isAntiAlias = true
             }
@@ -166,11 +179,14 @@ class OverlayService : Service() {
                     paint
                 )
 
-                canvas.drawCircle(x, y, 12f, paint)
+                canvas.drawCircle(
+                    x,
+                    y,
+                    14f,
+                    paint
+                )
             }
         }
-
-        overlay = guide
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -185,8 +201,9 @@ class OverlayService : Service() {
         params.gravity = Gravity.TOP or Gravity.START
 
         windowManager?.addView(guide, params)
+        overlay = guide
 
-        Log.d("PoolAimAssist", "Green guide displayed")
+        Log.d(TAG, "Green guide displayed")
     }
 
     override fun onDestroy() {
@@ -195,7 +212,7 @@ class OverlayService : Service() {
                 windowManager?.removeView(it)
             }
         } catch (e: Exception) {
-            Log.e("PoolAimAssist", "Overlay removal error", e)
+            Log.e(TAG, "Overlay removal failed", e)
         }
 
         overlay = null
@@ -203,6 +220,8 @@ class OverlayService : Service() {
 
         projection?.stop()
         projection = null
+
+        Log.d(TAG, "Service stopped")
 
         super.onDestroy()
     }
