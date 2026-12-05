@@ -29,8 +29,16 @@ import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import org.opencv.android.OpenCVLoader
+import org.opencv.core.CvType
+import org.opencv.core.Mat
+import org.opencv.core.MatOfPoint
+import org.opencv.core.MatOfPoint2f
+import org.opencv.core.Size
+import org.opencv.imgproc.Imgproc
 
 class OverlayService : Service() {
 
@@ -82,6 +90,11 @@ class OverlayService : Service() {
     @Volatile
     private var captureHeight = 1
 
+    private var openCvReady = false
+    private var pendingBounds: TableBounds? = null
+    private var pendingBoundsFrames = 0
+    private var missedTableFrames = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(
@@ -89,7 +102,6 @@ class OverlayService : Service() {
         flags: Int,
         startId: Int
     ): Int {
-
         try {
             if (projection != null) {
                 return START_NOT_STICKY
@@ -110,9 +122,7 @@ class OverlayService : Service() {
                     )
                 } else {
                     @Suppress("DEPRECATION")
-                    intent?.getParcelableExtra(
-                        "extra_result_data"
-                    )
+                    intent?.getParcelableExtra("extra_result_data")
                 }
 
             if (resultCode != Activity.RESULT_OK || data == null) {
@@ -136,24 +146,17 @@ class OverlayService : Service() {
             captureWidth = metrics.widthPixels
             captureHeight = metrics.heightPixels
 
-            captureThread = HandlerThread(
-                "PoolAimCapture"
-            ).also {
+            captureThread = HandlerThread("PoolAimCapture").also {
                 it.start()
             }
 
-            captureHandler = Handler(
-                captureThread!!.looper
-            )
+            captureHandler = Handler(captureThread!!.looper)
 
             val manager = getSystemService(
                 Context.MEDIA_PROJECTION_SERVICE
             ) as MediaProjectionManager
 
-            projection = manager.getMediaProjection(
-                resultCode,
-                data
-            )
+            projection = manager.getMediaProjection(resultCode, data)
 
             val activeProjection = projection
 
@@ -182,30 +185,24 @@ class OverlayService : Service() {
 
             imageReader?.setOnImageAvailableListener(
                 { reader ->
-
                     if (frameBusy) {
                         return@setOnImageAvailableListener
                     }
 
                     frameBusy = true
-
                     var image: Image? = null
 
                     try {
                         image = reader.acquireLatestImage()
-
                         if (image != null) {
                             analyzeFrame(image)
                         }
-
                     } catch (e: Exception) {
                         Log.e(TAG, "Frame analysis failed", e)
-
                     } finally {
                         image?.close()
                         frameBusy = false
                     }
-
                 },
                 captureHandler
             )
@@ -222,7 +219,6 @@ class OverlayService : Service() {
             )
 
             showOverlay()
-
             Log.i(TAG, "Screen capture started")
 
         } catch (e: Exception) {
@@ -234,17 +230,17 @@ class OverlayService : Service() {
     }
 
     private fun analyzeFrame(image: Image) {
-
-        val bounds = findTableBounds(image)
+        val candidate = findTableBounds(image)
+        val bounds = stabilizeBounds(
+            candidate,
+            image.width,
+            image.height
+        )
 
         tableBounds = bounds
 
         if (bounds != null) {
-
-            val point = findWhiteBallCandidate(
-                image,
-                bounds
-            )
+            val point = findWhiteBallCandidate(image, bounds)
 
             if (point != null) {
                 lastBallX = point.first
@@ -253,7 +249,6 @@ class OverlayService : Service() {
                 lastBallX = Float.NaN
                 lastBallY = Float.NaN
             }
-
         } else {
             lastBallX = Float.NaN
             lastBallY = Float.NaN
@@ -262,159 +257,341 @@ class OverlayService : Service() {
         overlay?.postInvalidate()
     }
 
-    private fun findTableBounds(
-        image: Image
+    private fun stabilizeBounds(
+        candidate: TableBounds?,
+        imageWidth: Int,
+        imageHeight: Int
     ): TableBounds? {
 
-        // Find the largest connected region of table-cloth-like pixels.
-        // This avoids combining unrelated colored items across the screen.
+        val previous = tableBounds
+
+        if (candidate == null) {
+            missedTableFrames++
+            pendingBounds = null
+            pendingBoundsFrames = 0
+
+            return if (missedTableFrames <= 8) {
+                previous
+            } else {
+                null
+            }
+        }
+
+        missedTableFrames = 0
+
+        if (previous == null) {
+            pendingBounds = null
+            pendingBoundsFrames = 0
+            return candidate
+        }
+
+        val oldCenterX = (previous.left + previous.right) * 0.5f
+        val oldCenterY = (previous.top + previous.bottom) * 0.5f
+        val newCenterX = (candidate.left + candidate.right) * 0.5f
+        val newCenterY = (candidate.top + candidate.bottom) * 0.5f
+
+        val nearPrevious =
+            abs(oldCenterX - newCenterX) < imageWidth * 0.14f &&
+            abs(oldCenterY - newCenterY) < imageHeight * 0.14f
+
+        if (nearPrevious) {
+            pendingBounds = null
+            pendingBoundsFrames = 0
+
+            val oldWeight = 0.72f
+            val newWeight = 0.28f
+
+            return TableBounds(
+                previous.left * oldWeight + candidate.left * newWeight,
+                previous.top * oldWeight + candidate.top * newWeight,
+                previous.right * oldWeight + candidate.right * newWeight,
+                previous.bottom * oldWeight + candidate.bottom * newWeight
+            )
+        }
+
+        val pending = pendingBounds
+
+        if (pending != null) {
+            val pendingCenterX = (pending.left + pending.right) * 0.5f
+            val pendingCenterY = (pending.top + pending.bottom) * 0.5f
+
+            val consistent =
+                abs(pendingCenterX - newCenterX) < imageWidth * 0.045f &&
+                abs(pendingCenterY - newCenterY) < imageHeight * 0.045f
+
+            if (consistent) {
+                pendingBoundsFrames++
+            } else {
+                pendingBounds = candidate
+                pendingBoundsFrames = 1
+            }
+        } else {
+            pendingBounds = candidate
+            pendingBoundsFrames = 1
+        }
+
+        if (pendingBoundsFrames >= 3) {
+            pendingBounds = null
+            pendingBoundsFrames = 0
+            return candidate
+        }
+
+        return previous
+    }
+
+    private fun findTableBounds(image: Image): TableBounds? {
+
+        if (!openCvReady) {
+            openCvReady = try {
+                OpenCVLoader.initLocal()
+            } catch (e: Exception) {
+                Log.e(TAG, "OpenCV initialization failed", e)
+                false
+            }
+
+            if (!openCvReady) {
+                Log.e(TAG, "OpenCV is not available")
+                return null
+            }
+        }
+
         val plane = image.planes[0]
-        val buffer = plane.buffer
+        val buffer = plane.buffer.duplicate()
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
 
         val width = image.width
         val height = image.height
-        val step = 6
 
-        val startX = (width * 0.03f).toInt()
-        val endX = (width * 0.97f).toInt()
-        val startY = (height * 0.10f).toInt()
-        val endY = (height * 0.94f).toInt()
+        if (width < 100 || height < 100 || pixelStride < 4) {
+            return null
+        }
 
-        val gridWidth = (endX - startX + step - 1) / step
-        val gridHeight = (endY - startY + step - 1) / step
+        val packed = ByteArray(width * height * 4)
 
-        if (gridWidth < 10 || gridHeight < 10) return null
+        for (y in 0 until height) {
+            val rowOffset = y * rowStride
+            val outputOffset = y * width * 4
 
-        val total = gridWidth * gridHeight
-        val cloth = BooleanArray(total)
-        val hsv = FloatArray(3)
+            for (x in 0 until width) {
+                val inputIndex = rowOffset + x * pixelStride
 
-        for (gy in 0 until gridHeight) {
-            val y = startY + gy * step
-            for (gx in 0 until gridWidth) {
-                val x = startX + gx * step
-                val index = y * rowStride + x * pixelStride
+                if (inputIndex + 3 >= buffer.limit()) {
+                    continue
+                }
 
-                if (index < 0 || index + 2 >= buffer.limit()) continue
+                val outputIndex = outputOffset + x * 4
 
-                val r = buffer.get(index).toInt() and 0xFF
-                val g = buffer.get(index + 1).toInt() and 0xFF
-                val b = buffer.get(index + 2).toInt() and 0xFF
-
-                Color.RGBToHSV(r, g, b, hsv)
-
-                cloth[gy * gridWidth + gx] =
-                    hsv[1] >= 0.28f &&
-                    hsv[2] in 0.12f..0.92f &&
-                    hsv[0] in 65f..250f
+                packed[outputIndex] = buffer.get(inputIndex)
+                packed[outputIndex + 1] = buffer.get(inputIndex + 1)
+                packed[outputIndex + 2] = buffer.get(inputIndex + 2)
+                packed[outputIndex + 3] = buffer.get(inputIndex + 3)
             }
         }
 
-        val visited = BooleanArray(total)
-        val queue = IntArray(total)
+        val rgba = Mat(height, width, CvType.CV_8UC4)
+        val resized = Mat()
+        val gray = Mat()
+        val blurred = Mat()
+        val edges = Mat()
+        val closed = Mat()
+        val hierarchy = Mat()
 
-        var bestScore = Float.NEGATIVE_INFINITY
-        var bestLeft = 0
-        var bestTop = 0
-        var bestRight = 0
-        var bestBottom = 0
-        var found = false
+        val kernel = Imgproc.getStructuringElement(
+            Imgproc.MORPH_RECT,
+            Size(7.0, 7.0)
+        )
 
-        for (start in 0 until total) {
-            if (!cloth[start] || visited[start]) continue
+        val contours = ArrayList<MatOfPoint>()
 
-            var head = 0
-            var tail = 0
-            queue[tail++] = start
-            visited[start] = true
+        try {
+            rgba.put(0, 0, packed)
 
-            var count = 0
-            var minGX = gridWidth
-            var maxGX = -1
-            var minGY = gridHeight
-            var maxGY = -1
+            val scale = min(
+                1.0,
+                640.0 / max(width, height).toDouble()
+            )
 
-            while (head < tail) {
-                val current = queue[head++]
-                val gx = current % gridWidth
-                val gy = current / gridWidth
+            val smallWidth = max(1, (width * scale).toInt())
+            val smallHeight = max(1, (height * scale).toInt())
 
-                count++
-                minGX = min(minGX, gx)
-                maxGX = max(maxGX, gx)
-                minGY = min(minGY, gy)
-                maxGY = max(maxGY, gy)
+            Imgproc.resize(
+                rgba,
+                resized,
+                Size(smallWidth.toDouble(), smallHeight.toDouble())
+            )
 
-                for (dy in -1..1) {
-                    for (dx in -1..1) {
-                        if (dx == 0 && dy == 0) continue
+            Imgproc.cvtColor(
+                resized,
+                gray,
+                Imgproc.COLOR_RGBA2GRAY
+            )
 
-                        val nx = gx + dx
-                        val ny = gy + dy
-                        if (nx !in 0 until gridWidth ||
-                            ny !in 0 until gridHeight
-                        ) continue
+            Imgproc.GaussianBlur(
+                gray,
+                blurred,
+                Size(5.0, 5.0),
+                0.0
+            )
 
-                        val next = ny * gridWidth + nx
-                        if (cloth[next] && !visited[next]) {
-                            visited[next] = true
-                            queue[tail++] = next
-                        }
+            Imgproc.Canny(
+                blurred,
+                edges,
+                45.0,
+                135.0
+            )
+
+            Imgproc.morphologyEx(
+                edges,
+                closed,
+                Imgproc.MORPH_CLOSE,
+                kernel
+            )
+
+            Imgproc.findContours(
+                closed,
+                contours,
+                hierarchy,
+                Imgproc.RETR_LIST,
+                Imgproc.CHAIN_APPROX_SIMPLE
+            )
+
+            var bestScore = Double.NEGATIVE_INFINITY
+            var bestBounds: TableBounds? = null
+
+            for (contour in contours) {
+                val curve = MatOfPoint2f(*contour.toArray())
+                val approx = MatOfPoint2f()
+                val approxPoints = MatOfPoint()
+
+                try {
+                    val perimeter = Imgproc.arcLength(curve, true)
+
+                    if (perimeter < 100.0) {
+                        continue
                     }
+
+                    Imgproc.approxPolyDP(
+                        curve,
+                        approx,
+                        perimeter * 0.025,
+                        true
+                    )
+
+                    if (approx.total() != 4L) {
+                        continue
+                    }
+
+                    approxPoints.fromArray(*approx.toArray())
+
+                    if (!Imgproc.isContourConvex(approxPoints)) {
+                        continue
+                    }
+
+                    val rect = Imgproc.boundingRect(approxPoints)
+                    val boxWidth = rect.width
+                    val boxHeight = rect.height
+
+                    if (boxWidth <= 0 || boxHeight <= 0) {
+                        continue
+                    }
+
+                    val ratio = boxWidth.toDouble() / boxHeight.toDouble()
+
+                    val areaFraction =
+                        (boxWidth.toDouble() * boxHeight.toDouble()) /
+                        (smallWidth.toDouble() * smallHeight.toDouble())
+
+                    if (ratio !in 1.20..2.75 ||
+                        areaFraction !in 0.07..0.78
+                    ) {
+                        continue
+                    }
+
+                    val contourArea = Imgproc.contourArea(approxPoints)
+
+                    val rectangularity =
+                        (contourArea /
+                            (boxWidth.toDouble() * boxHeight.toDouble()))
+                            .coerceIn(0.0, 1.0)
+
+                    if (rectangularity < 0.48) {
+                        continue
+                    }
+
+                    val centerX = rect.x + boxWidth * 0.5
+                    val centerY = rect.y + boxHeight * 0.5
+
+                    val normalizedCenterX =
+                        centerX / smallWidth.toDouble()
+
+                    val normalizedCenterY =
+                        centerY / smallHeight.toDouble()
+
+                    if (normalizedCenterX !in 0.12..0.88 ||
+                        normalizedCenterY !in 0.08..0.92
+                    ) {
+                        continue
+                    }
+
+                    val centerPenalty =
+                        abs(normalizedCenterX - 0.5) +
+                        abs(normalizedCenterY - 0.5)
+
+                    val score =
+                        areaFraction *
+                        rectangularity *
+                        (1.0 - centerPenalty * 0.35)
+
+                    if (score > bestScore) {
+                        bestScore = score
+
+                        val sx = width.toFloat() / smallWidth.toFloat()
+                        val sy = height.toFloat() / smallHeight.toFloat()
+
+                        val left = rect.x * sx
+                        val top = rect.y * sy
+                        val right = (rect.x + rect.width) * sx
+                        val bottom = (rect.y + rect.height) * sy
+
+                        val padX = (right - left) * 0.015f
+                        val padY = (bottom - top) * 0.015f
+
+                        bestBounds = TableBounds(
+                            (left - padX).coerceAtLeast(0f),
+                            (top - padY).coerceAtLeast(0f),
+                            (right + padX).coerceAtMost(width.toFloat()),
+                            (bottom + padY).coerceAtMost(height.toFloat())
+                        )
+                    }
+
+                } finally {
+                    curve.release()
+                    approx.release()
+                    approxPoints.release()
                 }
             }
 
-            if (count < 120) continue
+            return bestBounds
 
-            val boxWidth = maxGX - minGX + 1
-            val boxHeight = maxGY - minGY + 1
-            if (boxWidth <= 0 || boxHeight <= 0) continue
+        } catch (e: Exception) {
+            Log.e(TAG, "OpenCV table detection failed", e)
+            return null
 
-            val ratio = boxWidth.toFloat() / boxHeight.toFloat()
-            val boxArea = boxWidth * boxHeight
-            val screenGridArea = gridWidth.toLong() * gridHeight.toLong()
-            val areaFraction = boxArea.toDouble() / screenGridArea.toDouble()
-            val fill = count.toFloat() / boxArea.toFloat()
+        } finally {
+            rgba.release()
+            resized.release()
+            gray.release()
+            blurred.release()
+            edges.release()
+            closed.release()
+            hierarchy.release()
+            kernel.release()
 
-            // Reject small controls and thin colored elements.
-            if (ratio !in 1.20f..2.45f ||
-                areaFraction !in 0.07..0.62 ||
-                fill < 0.28f
-            ) continue
-
-            val score = boxArea.toFloat() * fill
-            if (score > bestScore) {
-                bestScore = score
-                bestLeft = minGX
-                bestTop = minGY
-                bestRight = maxGX
-                bestBottom = maxGY
-                found = true
+            for (contour in contours) {
+                contour.release()
             }
         }
-
-        if (!found) return null
-
-        val rawLeft = startX + bestLeft * step
-        val rawTop = startY + bestTop * step
-        val rawRight = startX + bestRight * step
-        val rawBottom = startY + bestBottom * step
-
-        val boxWidth = (rawRight - rawLeft).toFloat()
-        val boxHeight = (rawBottom - rawTop).toFloat()
-
-        // Add a small margin around the detected cloth to include its rails.
-        val padX = boxWidth * 0.08f
-        val padY = boxHeight * 0.08f
-
-        return TableBounds(
-            left = max(0f, rawLeft - padX),
-            top = max(0f, rawTop - padY),
-            right = min(width.toFloat(), rawRight + padX),
-            bottom = min(height.toFloat(), rawBottom + padY)
-        )
     }
 
     private fun findWhiteBallCandidate(
@@ -430,11 +607,8 @@ class OverlayService : Service() {
         val left = bounds.left.toInt().coerceAtLeast(0)
         val top = bounds.top.toInt().coerceAtLeast(0)
 
-        val right = bounds.right.toInt()
-            .coerceAtMost(image.width - 1)
-
-        val bottom = bounds.bottom.toInt()
-            .coerceAtMost(image.height - 1)
+        val right = bounds.right.toInt().coerceAtMost(image.width - 1)
+        val bottom = bounds.bottom.toInt().coerceAtMost(image.height - 1)
 
         val gridWidth =
             (right - left + SAMPLE_STEP - 1) / SAMPLE_STEP
@@ -447,24 +621,17 @@ class OverlayService : Service() {
         }
 
         val total = gridWidth * gridHeight
-
         val white = BooleanArray(total)
         val visited = BooleanArray(total)
 
         for (gy in 0 until gridHeight) {
-
             val y = top + gy * SAMPLE_STEP
 
             for (gx in 0 until gridWidth) {
-
                 val x = left + gx * SAMPLE_STEP
+                val index = y * rowStride + x * pixelStride
 
-                val index =
-                    y * rowStride + x * pixelStride
-
-                if (index < 0 ||
-                    index + 2 >= buffer.limit()
-                ) {
+                if (index < 0 || index + 2 >= buffer.limit()) {
                     continue
                 }
 
@@ -482,13 +649,10 @@ class OverlayService : Service() {
         }
 
         val queue = IntArray(total)
-
         var bestScore = Float.NEGATIVE_INFINITY
-
         var bestPoint: Pair<Float, Float>? = null
 
         for (start in 0 until total) {
-
             if (!white[start] || visited[start]) {
                 continue
             }
@@ -500,7 +664,6 @@ class OverlayService : Service() {
             visited[start] = true
 
             var count = 0
-
             var minGX = gridWidth
             var maxGX = 0
             var minGY = gridHeight
@@ -510,9 +673,7 @@ class OverlayService : Service() {
             var sumY = 0L
 
             while (head < tail) {
-
                 val current = queue[head++]
-
                 val gx = current % gridWidth
                 val gy = current / gridWidth
 
@@ -520,7 +681,6 @@ class OverlayService : Service() {
 
                 minGX = min(minGX, gx)
                 maxGX = max(maxGX, gx)
-
                 minGY = min(minGY, gy)
                 maxGY = max(maxGY, gy)
 
@@ -528,9 +688,7 @@ class OverlayService : Service() {
                 sumY += gy.toLong()
 
                 for (dy in -1..1) {
-
                     for (dx in -1..1) {
-
                         if (dx == 0 && dy == 0) {
                             continue
                         }
@@ -544,12 +702,9 @@ class OverlayService : Service() {
                             continue
                         }
 
-                        val next =
-                            ny * gridWidth + nx
+                        val next = ny * gridWidth + nx
 
-                        if (white[next] &&
-                            !visited[next]
-                        ) {
+                        if (white[next] && !visited[next]) {
                             visited[next] = true
                             queue[tail++] = next
                         }
@@ -568,30 +723,25 @@ class OverlayService : Service() {
                 continue
             }
 
-            val ratio =
-                boxWidth.toFloat() / boxHeight.toFloat()
+            val ratio = boxWidth.toFloat() / boxHeight.toFloat()
 
             if (ratio !in 0.65f..1.35f) {
                 continue
             }
 
-            val fill =
-                count.toFloat() / (boxWidth * boxHeight)
+            val fill = count.toFloat() / (boxWidth * boxHeight)
 
             if (fill < 0.35f) {
                 continue
             }
 
             val centerX =
-                left +
-                (sumX.toFloat() / count) * SAMPLE_STEP
+                left + (sumX.toFloat() / count) * SAMPLE_STEP
 
             val centerY =
-                top +
-                (sumY.toFloat() / count) * SAMPLE_STEP
+                top + (sumY.toFloat() / count) * SAMPLE_STEP
 
-            val score =
-                fill + 1f / (1f + count.toFloat())
+            val score = fill + 1f / (1f + count.toFloat())
 
             if (score > bestScore) {
                 bestScore = score
@@ -603,9 +753,7 @@ class OverlayService : Service() {
     }
 
     private fun createNotification() {
-
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-
             val channel = NotificationChannel(
                 CHANNEL_ID,
                 "Pool Aim Assist",
@@ -633,23 +781,17 @@ class OverlayService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-
             startForeground(
                 NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             )
-
         } else {
-            startForeground(
-                NOTIFICATION_ID,
-                notification
-            )
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
 
     private fun showOverlay() {
-
         windowManager = getSystemService(
             WINDOW_SERVICE
         ) as WindowManager
@@ -677,17 +819,12 @@ class OverlayService : Service() {
         params.gravity = Gravity.TOP or Gravity.START
 
         windowManager?.addView(view, params)
-
         overlay = view
     }
 
     override fun onDestroy() {
-
         try {
-            imageReader?.setOnImageAvailableListener(
-                null,
-                null
-            )
+            imageReader?.setOnImageAvailableListener(null, null)
         } catch (e: Exception) {
             Log.e(TAG, "Listener cleanup failed", e)
         }
@@ -725,6 +862,10 @@ class OverlayService : Service() {
         projection = null
 
         tableBounds = null
+        pendingBounds = null
+        pendingBoundsFrames = 0
+        missedTableFrames = 0
+
         lastBallX = Float.NaN
         lastBallY = Float.NaN
 
@@ -732,7 +873,6 @@ class OverlayService : Service() {
         captureHeight = 1
 
         captureThread?.quitSafely()
-
         captureThread = null
         captureHandler = null
 
@@ -769,7 +909,6 @@ class OverlayService : Service() {
         }
 
         override fun onDraw(canvas: Canvas) {
-
             super.onDraw(canvas)
 
             val data = getData()
@@ -789,7 +928,6 @@ class OverlayService : Service() {
                 height.toFloat() / data.imageHeight.toFloat()
 
             canvas.save()
-
             canvas.scale(scaleX, scaleY)
 
             val ballX = data.ballX
@@ -797,7 +935,6 @@ class OverlayService : Service() {
             val bounds = data.bounds
 
             if (bounds != null) {
-
                 canvas.drawRect(
                     bounds.left,
                     bounds.top,
@@ -808,7 +945,6 @@ class OverlayService : Service() {
             }
 
             if (ballX.isFinite() && ballY.isFinite()) {
-
                 canvas.drawCircle(
                     ballX,
                     ballY,
@@ -838,9 +974,7 @@ class OverlayService : Service() {
                     52f,
                     textPaint
                 )
-
             } else {
-
                 canvas.drawText(
                     "Searching for table and ball...",
                     24f,
