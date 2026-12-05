@@ -454,7 +454,7 @@ class OverlayService : Service() {
             Imgproc.cvtColor(
                 rgba,
                 lab,
-                Imgproc.COLOR_RGBA2Lab
+                Imgproc.COLOR_RGB2Lab
             )
 
             // Estimate the cloth colour around the centre of the table.
