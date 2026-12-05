@@ -1,3 +1,4 @@
+
 package com.example.poolaimassist
 
 import android.app.Activity
@@ -47,6 +48,14 @@ class OverlayService : Service() {
         val bottom: Float
     )
 
+    private data class OverlayData(
+        val ballX: Float,
+        val ballY: Float,
+        val bounds: TableBounds?,
+        val imageWidth: Int,
+        val imageHeight: Int
+    )
+
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -66,6 +75,12 @@ class OverlayService : Service() {
 
     @Volatile
     private var frameBusy = false
+
+    @Volatile
+    private var captureWidth = 1
+
+    @Volatile
+    private var captureHeight = 1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,6 +133,9 @@ class OverlayService : Service() {
             (getSystemService(WINDOW_SERVICE) as WindowManager)
                 .defaultDisplay.getRealMetrics(metrics)
 
+            captureWidth = metrics.widthPixels
+            captureHeight = metrics.heightPixels
+
             captureThread = HandlerThread(
                 "PoolAimCapture"
             ).also {
@@ -156,8 +174,8 @@ class OverlayService : Service() {
             )
 
             imageReader = ImageReader.newInstance(
-                metrics.widthPixels,
-                metrics.heightPixels,
+                captureWidth,
+                captureHeight,
                 PixelFormat.RGBA_8888,
                 2
             )
@@ -194,8 +212,8 @@ class OverlayService : Service() {
 
             virtualDisplay = activeProjection.createVirtualDisplay(
                 "PoolAimAssistCapture",
-                metrics.widthPixels,
-                metrics.heightPixels,
+                captureWidth,
+                captureHeight,
                 metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                 imageReader!!.surface,
@@ -579,10 +597,12 @@ class OverlayService : Service() {
         ) as WindowManager
 
         val view = AimOverlayView(this) {
-            Triple(
+            OverlayData(
                 lastBallX,
                 lastBallY,
-                tableBounds
+                tableBounds,
+                captureWidth,
+                captureHeight
             )
         }
 
@@ -650,6 +670,9 @@ class OverlayService : Service() {
         lastBallX = Float.NaN
         lastBallY = Float.NaN
 
+        captureWidth = 1
+        captureHeight = 1
+
         captureThread?.quitSafely()
 
         captureThread = null
@@ -660,7 +683,7 @@ class OverlayService : Service() {
 
     private class AimOverlayView(
         context: Context,
-        private val getData: () -> Triple<Float, Float, TableBounds?>
+        private val getData: () -> OverlayData
     ) : View(context) {
 
         private val tablePaint = Paint(
@@ -691,7 +714,29 @@ class OverlayService : Service() {
 
             super.onDraw(canvas)
 
-            val (ballX, ballY, bounds) = getData()
+            val data = getData()
+
+            if (data.imageWidth <= 0 ||
+                data.imageHeight <= 0 ||
+                width <= 0 ||
+                height <= 0
+            ) {
+                return
+            }
+
+            val scaleX =
+                width.toFloat() / data.imageWidth.toFloat()
+
+            val scaleY =
+                height.toFloat() / data.imageHeight.toFloat()
+
+            canvas.save()
+
+            canvas.scale(scaleX, scaleY)
+
+            val ballX = data.ballX
+            val ballY = data.ballY
+            val bounds = data.bounds
 
             if (bounds != null) {
 
@@ -745,6 +790,8 @@ class OverlayService : Service() {
                     textPaint
                 )
             }
+
+            canvas.restore()
         }
     }
 }
