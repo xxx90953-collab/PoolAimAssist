@@ -1215,24 +1215,36 @@ class OverlayService : Service() {
             canvas.save()
             canvas.scale(scaleX, scaleY)
 
-            // Temporary diagnostic marker: confirms that the overlay window is visible.
+            // Diagnostic status: distinguish a visible overlay from successful vision detection.
             val diagnosticBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.BLACK
+                alpha = 220
                 style = Paint.Style.FILL
             }
-            val diagnosticText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            val diagnosticTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.YELLOW
-                textSize = 34f
+                textSize = 30f
                 style = Paint.Style.FILL
                 typeface = android.graphics.Typeface.create(
                     android.graphics.Typeface.DEFAULT,
                     android.graphics.Typeface.BOLD
                 )
             }
+            val diagnosticStatus = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 23f
+                style = Paint.Style.FILL
+                typeface = android.graphics.Typeface.DEFAULT
+            }
             canvas.drawRoundRect(
-                24f, 48f, 390f, 112f, 12f, 12f, diagnosticBg
+                24f, 42f, 610f, 138f, 12f, 12f, diagnosticBg
             )
-            canvas.drawText("OVERLAY ACTIVE", 40f, 92f, diagnosticText)
+            canvas.drawText("OVERLAY ACTIVE", 40f, 78f, diagnosticTitle)
+            val tableStatus = if (data.bounds != null) "TABLE: FOUND" else "TABLE: NOT FOUND"
+            canvas.drawText(
+                "$tableStatus   BALLS: ${data.balls.size}",
+                40f, 116f, diagnosticStatus
+            )
 
             // Show the detected table area so detection can be checked visually.
             data.bounds?.let { bounds ->
