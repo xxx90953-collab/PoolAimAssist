@@ -1012,7 +1012,7 @@ class OverlayService : Service() {
 
         handler.removeCallbacksAndMessages(null)
         handler.post {
-            if (!cueX.isFinite() || !cueY.isFinite()) {
+            if (!cueX.isFinite() || !cueY.isFinite() || ballsSnapshot.isEmpty()) {
                 cachedGuides = emptyList()
                 cachedSimulatedPaths = emptyList()
                 overlay?.postInvalidate()
@@ -1022,60 +1022,28 @@ class OverlayService : Service() {
             val table = TrajectoryCalculator.Table(
                 bounds.left, bounds.top, bounds.right, bounds.bottom
             )
-            val targetBalls = ballsSnapshot.map {
+            val targets = ballsSnapshot.map {
                 TrajectoryCalculator.Ball(it.x, it.y, it.radius)
             }
             val guides = TrajectoryCalculator.calculateAll(
-                cueX, cueY, targetBalls, table, 12
+                cueX, cueY, targets, table, 48
             )
             cachedGuides = guides
 
-            val guide = guides.firstOrNull()
-
-            // If no pocket route passes the planner's strict clearance checks,
-            // still simulate a straight hit toward the nearest detected object
-            // ball. This lets the overlay show collision paths instead of
-            // silently clearing every prediction.
-            val fallbackTarget = if (guide == null) {
-                ballsSnapshot
-                    .filter {
-                        kotlin.math.hypot(it.x - cueX, it.y - cueY) > it.radius * 1.5f
-                    }
-                    .minByOrNull {
-                        kotlin.math.hypot(it.x - cueX, it.y - cueY)
-                    }
-            } else null
-
-            if (guide == null && fallbackTarget == null) {
-                cachedSimulatedPaths = emptyList()
-                overlay?.postInvalidate()
-                return@post
-            }
-
-            val dx = if (guide != null) guide.ghostX - cueX
-                else fallbackTarget!!.x - cueX
-            val dy = if (guide != null) guide.ghostY - cueY
-                else fallbackTarget!!.y - cueY
-            val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
-            val radius = ballsSnapshot.map { it.radius }.sorted()
-                .let {
-                    if (it.isEmpty()) (bounds.right - bounds.left) / 48f
-                    else it[it.size / 2]
-                }
+            val medianRadius = ballsSnapshot.map { it.radius }.sorted()
+                .let { it[it.size / 2] }
+                .coerceAtLeast(2f)
 
             val simulationBalls = buildList {
-                add(BallPhysicsSimulator.Ball(0, cueX, cueY, radius))
+                add(BallPhysicsSimulator.Ball(0, cueX, cueY, medianRadius))
                 ballsSnapshot.forEachIndexed { index, ball ->
-                    val separation = kotlin.math.hypot(ball.x - cueX, ball.y - cueY)
-                    if (separation > radius * 1.5f) {
-                        add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
-                    }
+                    add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
                 }
             }
             val physicsTable = BallPhysicsSimulator.Table(
                 bounds.left, bounds.top, bounds.right, bounds.bottom
             )
-            val pocketRadius = radius * 1.65f
+            val pocketRadius = medianRadius * 1.65f
             val midX = (bounds.left + bounds.right) * 0.5f
             val pockets = listOf(
                 BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
@@ -1085,11 +1053,69 @@ class OverlayService : Service() {
                 BallPhysicsSimulator.Pocket(midX, bounds.bottom, pocketRadius),
                 BallPhysicsSimulator.Pocket(bounds.right, bounds.bottom, pocketRadius)
             )
-            cachedSimulatedPaths = BallPhysicsSimulator.simulate(
-                simulationBalls, 0,
-                dx / length * 850f, dy / length * 850f,
-                physicsTable, pockets
-            ).paths
+            val config = BallPhysicsSimulator.Config(
+                friction = 130f,
+                railRestitution = 0.82f,
+                ballRestitution = 0.96f,
+                stopSpeed = 8f,
+                stepSeconds = 1f / 90f,
+                maxSeconds = 6f
+            )
+
+            // Run one short, independent what-if shot toward each detected ball.
+            // Keep the longest meaningful path for each ball so every object ball
+            // receives its own visible route and predicted resting point.
+            val bestPathByBall = HashMap<Int, BallPhysicsSimulator.BallPath>()
+            for ((index, target) in ballsSnapshot.withIndex()) {
+                val targetId = index + 1
+                val guide = guides
+                    .filter {
+                        kotlin.math.hypot(it.targetX - target.x, it.targetY - target.y) <
+                            medianRadius * 1.5f
+                    }
+                    .minByOrNull { it.score }
+
+                val aimX = guide?.ghostX ?: target.x
+                val aimY = guide?.ghostY ?: target.y
+                val dx = aimX - cueX
+                val dy = aimY - cueY
+                val length = kotlin.math.hypot(dx, dy)
+                if (length < medianRadius * 1.5f) continue
+
+                val result = BallPhysicsSimulator.simulate(
+                    simulationBalls,
+                    0,
+                    dx / length * 520f,
+                    dy / length * 520f,
+                    physicsTable,
+                    pockets,
+                    config
+                )
+
+                for (path in result.paths) {
+                    if (path.id == 0 || path.points.size < 2) continue
+                    val first = path.points.first()
+                    val travelled = path.points.maxOf {
+                        kotlin.math.hypot(it.first - first.first, it.second - first.second)
+                    }
+                    if (travelled < medianRadius * 0.20f) continue
+
+                    val previous = bestPathByBall[path.id]
+                    val previousFirst = previous?.points?.firstOrNull()
+                    val previousTravel = if (previous != null && previousFirst != null) {
+                        previous.points.maxOf {
+                            kotlin.math.hypot(
+                                it.first - previousFirst.first,
+                                it.second - previousFirst.second
+                            )
+                        }
+                    } else -1f
+
+                    if (travelled > previousTravel) bestPathByBall[path.id] = path
+                }
+            }
+
+            cachedSimulatedPaths = bestPathByBall.values.sortedBy { it.id }
             overlay?.postInvalidate()
         }
     }
