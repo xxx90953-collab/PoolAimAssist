@@ -75,7 +75,8 @@ class OverlayService : Service() {
         val bounds: TableBounds?,
         val imageWidth: Int,
         val imageHeight: Int,
-        val guides: List<TrajectoryCalculator.Guide>
+        val guides: List<TrajectoryCalculator.Guide>,
+        val simulatedPaths: List<BallPhysicsSimulator.BallPath>
     )
 
     private var projection: MediaProjection? = null
@@ -1006,7 +1007,51 @@ class OverlayService : Service() {
                         ),
                         12
                     )
-                } else emptyList()
+                } else emptyList(),
+                run {
+                    val bounds = tableBounds
+                    val cueX = lastBallX
+                    val cueY = lastBallY
+                    val guide = if (bounds != null && cueX.isFinite() && cueY.isFinite()) {
+                        TrajectoryCalculator.calculate(
+                            cueX, cueY,
+                            detectedBalls.map { TrajectoryCalculator.Ball(it.x, it.y, it.radius) },
+                            TrajectoryCalculator.Table(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        )
+                    } else null
+                    if (bounds == null || guide == null) emptyList() else {
+                        val dx = guide.ghostX - guide.cueX
+                        val dy = guide.ghostY - guide.cueY
+                        val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+                        val radius = (detectedBalls.map { it.radius }.sorted()
+                            .let { if (it.isEmpty()) (bounds.right - bounds.left) / 48f else it[it.size / 2] })
+                        val simulationBalls = buildList {
+                            add(BallPhysicsSimulator.Ball(0, cueX, cueY, radius))
+                            detectedBalls.forEachIndexed { index, ball ->
+                                val separation = kotlin.math.hypot(ball.x - cueX, ball.y - cueY)
+                                if (separation > radius * 1.5f) {
+                                    add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
+                                }
+                            }
+                        }
+                        val table = BallPhysicsSimulator.Table(bounds.left, bounds.top, bounds.right, bounds.bottom)
+                        val pocketRadius = radius * 1.65f
+                        val midX = (bounds.left + bounds.right) * 0.5f
+                        val pockets = listOf(
+                            BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
+                            BallPhysicsSimulator.Pocket(midX, bounds.top, pocketRadius),
+                            BallPhysicsSimulator.Pocket(bounds.right, bounds.top, pocketRadius),
+                            BallPhysicsSimulator.Pocket(bounds.left, bounds.bottom, pocketRadius),
+                            BallPhysicsSimulator.Pocket(midX, bounds.bottom, pocketRadius),
+                            BallPhysicsSimulator.Pocket(bounds.right, bounds.bottom, pocketRadius)
+                        )
+                        BallPhysicsSimulator.simulate(
+                            simulationBalls, 0,
+                            dx / length * 850f, dy / length * 850f,
+                            table, pockets
+                        ).paths
+                    }
+                }
             )
         }
 
@@ -1152,6 +1197,19 @@ class OverlayService : Service() {
             strokeWidth = 3f
         }
 
+        private val predictionPathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.YELLOW
+            style = Paint.Style.STROKE
+            strokeWidth = 3.5f
+            alpha = 205
+        }
+
+        private val stopPointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.YELLOW
+            style = Paint.Style.FILL
+            alpha = 230
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
 
@@ -1185,6 +1243,26 @@ class OverlayService : Service() {
             // Diagnostic panel removed to keep the gameplay overlay clear.
 
             // Table-boundary rectangle intentionally hidden.
+
+            // Show the simulated multi-ball outcome for the best-ranked shot.
+            data.simulatedPaths.forEach { simulated ->
+                if (simulated.points.size >= 2) {
+                    val path = android.graphics.Path()
+                    simulated.points.forEachIndexed { index, point ->
+                        val px = drawX(point.first, point.second)
+                        val py = drawY(point.first, point.second)
+                        if (index == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    predictionPathPaint.alpha = if (simulated.id == 0) 230 else 165
+                    canvas.drawPath(path, predictionPathPaint)
+                }
+                if (!simulated.pocketed) {
+                    val stopX = drawX(simulated.stopX, simulated.stopY)
+                    val stopY = drawY(simulated.stopX, simulated.stopY)
+                    canvas.drawCircle(stopX, stopY, 7f * scaleX, stopPointPaint)
+                    canvas.drawCircle(stopX, stopY, 13f * scaleX, pocketMarkerPaint)
+                }
+            }
 
             // Show several ranked options faintly; emphasize the best route.
             data.guides.forEachIndexed { index, guide ->
