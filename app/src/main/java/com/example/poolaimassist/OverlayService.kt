@@ -1031,14 +1031,31 @@ class OverlayService : Service() {
             cachedGuides = guides
 
             val guide = guides.firstOrNull()
-            if (guide == null) {
+
+            // If no pocket route passes the planner's strict clearance checks,
+            // still simulate a straight hit toward the nearest detected object
+            // ball. This lets the overlay show collision paths instead of
+            // silently clearing every prediction.
+            val fallbackTarget = if (guide == null) {
+                ballsSnapshot
+                    .filter {
+                        kotlin.math.hypot(it.x - cueX, it.y - cueY) > it.radius * 1.5f
+                    }
+                    .minByOrNull {
+                        kotlin.math.hypot(it.x - cueX, it.y - cueY)
+                    }
+            } else null
+
+            if (guide == null && fallbackTarget == null) {
                 cachedSimulatedPaths = emptyList()
                 overlay?.postInvalidate()
                 return@post
             }
 
-            val dx = guide.ghostX - guide.cueX
-            val dy = guide.ghostY - guide.cueY
+            val dx = if (guide != null) guide.ghostX - cueX
+                else fallbackTarget!!.x - cueX
+            val dy = if (guide != null) guide.ghostY - cueY
+                else fallbackTarget!!.y - cueY
             val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
             val radius = ballsSnapshot.map { it.radius }.sorted()
                 .let {
