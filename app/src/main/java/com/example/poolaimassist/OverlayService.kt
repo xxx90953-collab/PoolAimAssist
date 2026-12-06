@@ -686,7 +686,7 @@ class OverlayService : Service() {
         val rgba = Mat(frameHeight, frameWidth, CvType.CV_8UC4)
         val rgb = Mat()
         val hsv = Mat()
-        val roiHsv: Mat
+        var roiHsv: Mat? = null
         val mask = Mat()
         val clean = Mat()
         val hierarchy = Mat()
@@ -705,11 +705,12 @@ class OverlayService : Service() {
             val right = (bounds.right * scale).toInt().coerceIn(left + 2, frameWidth)
             val bottom = (bounds.bottom * scale).toInt().coerceIn(top + 2, frameHeight)
             val rect = org.opencv.core.Rect(left, top, right - left, bottom - top)
-            roiHsv = Mat(hsv, rect)
+            val hsvRoi = Mat(hsv, rect)
+            roiHsv = hsvRoi
 
             // Estimate the felt colour from several small patches around the table centre.
-            val centerX = roiHsv.cols() / 2
-            val centerY = roiHsv.rows() / 2
+            val centerX = hsvRoi.cols() / 2
+            val centerY = hsvRoi.rows() / 2
             val sampleH = ArrayList<Double>()
             val sampleS = ArrayList<Double>()
             val sampleV = ArrayList<Double>()
@@ -717,7 +718,7 @@ class OverlayService : Service() {
                 for (dx in -7..7 step 2) {
                     val sx = (centerX + dx).coerceIn(0, roiHsv.cols() - 1)
                     val sy = (centerY + dy).coerceIn(0, roiHsv.rows() - 1)
-                    val p = roiHsv.get(sy, sx) ?: continue
+                    val p = hsvRoi.get(sy, sx) ?: continue
                     if (p.size >= 3) {
                         sampleH.add(p[0])
                         sampleS.add(p[1])
@@ -806,7 +807,7 @@ class OverlayService : Service() {
                     if (duplicate) continue
 
                     val color = when {
-                        clothV > 0.0 && pValueAt(roiHsv, center.x, center.y) < 65.0 -> Color.BLACK
+                        clothV > 0.0 && pValueAt(hsvRoi, center.x, center.y) < 65.0 -> Color.BLACK
                         else -> Color.CYAN
                     }
                     found.add(
@@ -828,7 +829,7 @@ class OverlayService : Service() {
             Log.e(TAG, "Ball segmentation failed", e)
             return emptyList()
         } finally {
-            roiHsv.release()
+            roiHsv?.release()
             rgba.release()
             rgb.release()
             hsv.release()
