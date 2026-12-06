@@ -61,9 +61,17 @@ class OverlayService : Service() {
         val bottom: Float
     )
 
+    private data class BallPoint(
+        val x: Float,
+        val y: Float,
+        val radius: Float,
+        val color: Int
+    )
+
     private data class OverlayData(
         val ballX: Float,
         val ballY: Float,
+        val balls: List<BallPoint>,
         val bounds: TableBounds?,
         val imageWidth: Int,
         val imageHeight: Int
@@ -82,6 +90,9 @@ class OverlayService : Service() {
 
     @Volatile
     private var lastBallY = Float.NaN
+
+    @Volatile
+    private var detectedBalls: List<BallPoint> = emptyList()
 
     @Volatile
     private var tableBounds: TableBounds? = null
@@ -265,9 +276,12 @@ class OverlayService : Service() {
                 lastBallX = Float.NaN
                 lastBallY = Float.NaN
             }
+
+            detectedBalls = detectBalls(image, bounds)
         } else {
             lastBallX = Float.NaN
             lastBallY = Float.NaN
+            detectedBalls = emptyList()
         }
 
         overlay?.postInvalidate()
@@ -637,6 +651,137 @@ class OverlayService : Service() {
         }
     }
 
+    private fun detectBalls(
+        image: Image,
+        bounds: TableBounds
+    ): List<BallPoint> {
+        if (!openCvReady) return emptyList()
+
+        val plane = image.planes[0]
+        val buffer = plane.buffer.duplicate()
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+
+        val scale = min(1.0, 960.0 / max(image.width, image.height).toDouble())
+        val width = max(1, (image.width * scale).toInt())
+        val height = max(1, (image.height * scale).toInt())
+        val packed = ByteArray(width * height * 4)
+
+        for (y in 0 until height) {
+            val sourceY = y.toLong() * image.height / height
+            val rowOffset = sourceY.toInt() * rowStride
+            for (x in 0 until width) {
+                val sourceX = x.toLong() * image.width / width
+                val input = rowOffset + sourceX.toInt() * pixelStride
+                if (input < 0 || input + 3 >= buffer.limit()) continue
+                val output = (y * width + x) * 4
+                packed[output] = buffer.get(input)
+                packed[output + 1] = buffer.get(input + 1)
+                packed[output + 2] = buffer.get(input + 2)
+                packed[output + 3] = buffer.get(input + 3)
+            }
+        }
+
+        val rgba = Mat(height, width, CvType.CV_8UC4)
+        val rgb = Mat()
+        val hsv = Mat()
+        val gray = Mat()
+        val blurred = Mat()
+        val circles = Mat()
+        var roiHsv: Mat? = null
+        var roiGray: Mat? = null
+
+        try {
+            rgba.put(0, 0, packed)
+            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+            Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
+            Imgproc.GaussianBlur(gray, blurred, Size(5.0, 5.0), 1.2)
+
+            val left = (bounds.left * scale).toInt().coerceIn(0, width - 1)
+            val top = (bounds.top * scale).toInt().coerceIn(0, height - 1)
+            val right = (bounds.right * scale).toInt().coerceIn(left + 1, width)
+            val bottom = (bounds.bottom * scale).toInt().coerceIn(top + 1, height)
+            val rect = org.opencv.core.Rect(
+                left, top, right - left, bottom - top
+            )
+
+            roiHsv = Mat(hsv, rect)
+            roiGray = Mat(blurred, rect)
+
+            val expectedRadius = ((right - left) / 30.0) * 0.5
+            val minRadius = max(3, (expectedRadius * 0.55).toInt())
+            val maxRadius = max(minRadius + 1, (expectedRadius * 1.55).toInt())
+            val minDistance = max(5.0, expectedRadius * 1.45)
+
+            Imgproc.HoughCircles(
+                roiGray,
+                circles,
+                Imgproc.HOUGH_GRADIENT,
+                1.2,
+                minDistance,
+                100.0,
+                22.0,
+                minRadius,
+                maxRadius
+            )
+
+            val result = ArrayList<BallPoint>()
+            val count = min(circles.cols(), 16)
+
+            for (i in 0 until count) {
+                val circle = circles.get(0, i) ?: continue
+                if (circle.size < 3) continue
+
+                val localX = circle[0]
+                val localY = circle[1]
+                val radius = circle[2]
+                val sampleX = localX.toInt().coerceIn(0, roiHsv.cols() - 1)
+                val sampleY = localY.toInt().coerceIn(0, roiHsv.rows() - 1)
+                val hsvPixel = roiHsv.get(sampleY, sampleX) ?: continue
+                if (hsvPixel.size < 3) continue
+
+                val hue = hsvPixel[0]
+                val saturation = hsvPixel[1]
+                val value = hsvPixel[2]
+
+                val color = when {
+                    value < 55.0 -> Color.BLACK
+                    saturation < 55.0 && value > 150.0 -> Color.WHITE
+                    hue < 10.0 || hue >= 170.0 -> Color.RED
+                    hue < 22.0 -> Color.rgb(255, 140, 0)
+                    hue < 36.0 -> Color.YELLOW
+                    hue < 88.0 -> Color.GREEN
+                    hue < 132.0 -> Color.BLUE
+                    else -> Color.MAGENTA
+                }
+
+                result.add(
+                    BallPoint(
+                        x = ((left + localX) / scale).toFloat(),
+                        y = ((top + localY) / scale).toFloat(),
+                        radius = (radius / scale).toFloat(),
+                        color = color
+                    )
+                )
+            }
+
+            return result
+        } catch (e: Exception) {
+            Log.e(TAG, "Ball detection failed", e)
+            return emptyList()
+        } finally {
+            roiHsv?.release()
+            roiGray?.release()
+            rgba.release()
+            rgb.release()
+            hsv.release()
+            gray.release()
+            blurred.release()
+            circles.release()
+        }
+    }
+
     private fun findWhiteBallCandidate(
         image: Image,
         bounds: TableBounds
@@ -865,6 +1010,7 @@ class OverlayService : Service() {
             OverlayData(
                 lastBallX,
                 lastBallY,
+                detectedBalls,
                 tableBounds,
                 captureWidth,
                 captureHeight
@@ -933,6 +1079,7 @@ class OverlayService : Service() {
 
         lastBallX = Float.NaN
         lastBallY = Float.NaN
+        detectedBalls = emptyList()
 
         captureWidth = 1
         captureHeight = 1
@@ -963,6 +1110,13 @@ class OverlayService : Service() {
             color = Color.GREEN
             style = Paint.Style.STROKE
             strokeWidth = 5f
+        }
+
+        private val detectedBallPaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
         }
 
         private val guidePaint = Paint(
@@ -1025,8 +1179,19 @@ class OverlayService : Service() {
                 )
             }
 
-            // Mark the detected cue ball. No target/trajectory is invented:
-            // object-ball detection is the next implementation stage.
+            // Draw candidate object-ball detections; these are vision estimates,
+            // not yet AI classifications or verified trajectory targets.
+            for (ball in data.balls) {
+                detectedBallPaint.color = ball.color
+                canvas.drawCircle(
+                    ball.x,
+                    ball.y,
+                    max(12f, ball.radius + 8f),
+                    detectedBallPaint
+                )
+            }
+
+            // Mark the detected cue ball.
             val ballX = data.ballX
             val ballY = data.ballY
 
