@@ -965,14 +965,6 @@ class OverlayService : Service() {
             strokeWidth = 5f
         }
 
-        private val ballPaint = Paint(
-            Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = Color.CYAN
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
-        }
-
         private val guidePaint = Paint(
             Paint.ANTI_ALIAS_FLAG
         ).apply {
