@@ -384,7 +384,7 @@ class OverlayService : Service() {
         val width = image.width
         val height = image.height
 
-        if (width < 100 || height < 100 || width <= height) {
+        if (width < 100 || height < 100) {
             return null
         }
 
@@ -545,11 +545,6 @@ class OverlayService : Service() {
             var bestScore = Double.NEGATIVE_INFINITY
             var bestBounds: TableBounds? = null
 
-            val centerPoint = Point(
-                centerX.toDouble(),
-                centerY.toDouble()
-            )
-
             for (contour in contours) {
                 val area = Imgproc.contourArea(contour)
 
@@ -562,15 +557,6 @@ class OverlayService : Service() {
                 val curve = MatOfPoint2f(*contour.toArray())
 
                 try {
-                    if (Imgproc.pointPolygonTest(
-                            curve,
-                            centerPoint,
-                            false
-                        ) < 0.0
-                    ) {
-                        continue
-                    }
-
                     val rect = Imgproc.boundingRect(contour)
 
                     if (rect.width <= 0 || rect.height <= 0) {
@@ -596,17 +582,6 @@ class OverlayService : Service() {
                             .coerceIn(0.0, 1.0)
 
                     if (rectangularity < 0.40) continue
-
-                    val rectCenterX = rect.x + rect.width * 0.5
-                    val rectCenterY = rect.y + rect.height * 0.5
-
-                    if (abs(rectCenterX - centerX) > smallWidth * 0.22) {
-                        continue
-                    }
-
-                    if (abs(rectCenterY - centerY) > smallHeight * 0.22) {
-                        continue
-                    }
 
                     val score =
                         areaFraction *
@@ -974,28 +949,12 @@ class OverlayService : Service() {
         private val getData: () -> OverlayData
     ) : View(context) {
 
-        private val tablePaint = Paint(
-            Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = Color.YELLOW
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
-        }
-
         private val ballPaint = Paint(
             Paint.ANTI_ALIAS_FLAG
         ).apply {
             color = Color.CYAN
             style = Paint.Style.STROKE
             strokeWidth = 5f
-        }
-
-        private val textPaint = Paint(
-            Paint.ANTI_ALIAS_FLAG
-        ).apply {
-            color = Color.CYAN
-            textSize = 32f
-            style = Paint.Style.FILL
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -1020,29 +979,10 @@ class OverlayService : Service() {
             canvas.save()
             canvas.scale(scaleX, scaleY)
 
-            val bounds = data.bounds
-
-            if (bounds != null) {
-                canvas.drawRect(
-                    bounds.left,
-                    bounds.top,
-                    bounds.right,
-                    bounds.bottom,
-                    tablePaint
-                )
-            }
-
             val ballX = data.ballX
             val ballY = data.ballY
 
             if (ballX.isFinite() && ballY.isFinite()) {
-                canvas.drawCircle(
-                    ballX,
-                    ballY,
-                    25f,
-                    ballPaint
-                )
-
                 canvas.drawLine(
                     ballX - 34f,
                     ballY,
@@ -1057,20 +997,6 @@ class OverlayService : Service() {
                     ballX,
                     ballY + 34f,
                     ballPaint
-                )
-
-                canvas.drawText(
-                    "Ball detected",
-                    24f,
-                    52f,
-                    textPaint
-                )
-            } else {
-                canvas.drawText(
-                    "Searching for table and ball...",
-                    24f,
-                    52f,
-                    textPaint
                 )
             }
 
