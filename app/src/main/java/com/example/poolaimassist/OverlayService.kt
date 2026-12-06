@@ -1103,11 +1103,22 @@ class OverlayService : Service() {
                 return
             }
 
-            val scaleX = width.toFloat() / data.imageWidth.toFloat()
-            val scaleY = height.toFloat() / data.imageHeight.toFloat()
+            // MediaProjection can deliver a landscape Image buffer while the
+            // game and overlay are displayed in portrait. Rotate coordinates
+            // for drawing instead of stretching landscape bounds into portrait.
+            val rotated = data.imageWidth > data.imageHeight && width < height
+            val drawWidth = if (rotated) data.imageHeight else data.imageWidth
+            val drawHeight = if (rotated) data.imageWidth else data.imageHeight
+            val scaleX = width.toFloat() / drawWidth.toFloat()
+            val scaleY = height.toFloat() / drawHeight.toFloat()
+
+            fun drawX(x: Float, y: Float): Float =
+                (if (rotated) y else x) * scaleX
+
+            fun drawY(x: Float, y: Float): Float =
+                (if (rotated) data.imageWidth.toFloat() - x else y) * scaleY
 
             canvas.save()
-            canvas.scale(scaleX, scaleY)
 
             // Diagnostic status: distinguish a visible overlay from successful vision detection.
             val diagnosticBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1143,10 +1154,10 @@ class OverlayService : Service() {
             // Show the detected table area so detection can be checked visually.
             data.bounds?.let { bounds ->
                 canvas.drawRect(
-                    bounds.left,
-                    bounds.top,
-                    bounds.right,
-                    bounds.bottom,
+                    drawX(bounds.left, bounds.top),
+                    drawY(bounds.left, bounds.top),
+                    drawX(bounds.right, bounds.bottom),
+                    drawY(bounds.right, bounds.bottom),
                     tablePaint
                 )
             }
@@ -1156,9 +1167,9 @@ class OverlayService : Service() {
             for (ball in data.balls) {
                 detectedBallPaint.color = ball.color
                 canvas.drawCircle(
-                    ball.x,
-                    ball.y,
-                    max(12f, ball.radius + 8f),
+                    drawX(ball.x, ball.y),
+                    drawY(ball.x, ball.y),
+                    max(12f, ball.radius + 8f) * scaleX,
                     detectedBallPaint
                 )
             }
@@ -1168,15 +1179,19 @@ class OverlayService : Service() {
             val ballY = data.ballY
 
             if (ballX.isFinite() && ballY.isFinite()) {
-                canvas.drawCircle(ballX, ballY, 24f, ballPaint)
+                val cueX = drawX(ballX, ballY)
+                val cueY = drawY(ballX, ballY)
+                val cueRadius = 24f * scaleX
+                val cueCross = 34f * scaleX
+                canvas.drawCircle(cueX, cueY, cueRadius, ballPaint)
                 canvas.drawLine(
-                    ballX - 34f, ballY,
-                    ballX + 34f, ballY,
+                    cueX - cueCross, cueY,
+                    cueX + cueCross, cueY,
                     ballPaint
                 )
                 canvas.drawLine(
-                    ballX, ballY - 34f,
-                    ballX, ballY + 34f,
+                    cueX, cueY - cueCross,
+                    cueX, cueY + cueCross,
                     ballPaint
                 )
             }
