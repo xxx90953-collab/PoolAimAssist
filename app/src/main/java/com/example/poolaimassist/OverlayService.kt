@@ -662,19 +662,20 @@ class OverlayService : Service() {
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
 
+        // Work on a reduced frame to keep analysis light on the phone.
         val scale = min(1.0, 960.0 / max(image.width, image.height).toDouble())
-        val width = max(1, (image.width * scale).toInt())
-        val height = max(1, (image.height * scale).toInt())
-        val packed = ByteArray(width * height * 4)
+        val frameWidth = max(1, (image.width * scale).toInt())
+        val frameHeight = max(1, (image.height * scale).toInt())
+        val packed = ByteArray(frameWidth * frameHeight * 4)
 
-        for (y in 0 until height) {
-            val sourceY = y.toLong() * image.height / height
+        for (y in 0 until frameHeight) {
+            val sourceY = y.toLong() * image.height / frameHeight
             val rowOffset = sourceY.toInt() * rowStride
-            for (x in 0 until width) {
-                val sourceX = x.toLong() * image.width / width
+            for (x in 0 until frameWidth) {
+                val sourceX = x.toLong() * image.width / frameWidth
                 val input = rowOffset + sourceX.toInt() * pixelStride
                 if (input < 0 || input + 3 >= buffer.limit()) continue
-                val output = (y * width + x) * 4
+                val output = (y * frameWidth + x) * 4
                 packed[output] = buffer.get(input)
                 packed[output + 1] = buffer.get(input + 1)
                 packed[output + 2] = buffer.get(input + 2)
@@ -682,104 +683,168 @@ class OverlayService : Service() {
             }
         }
 
-        val rgba = Mat(height, width, CvType.CV_8UC4)
+        val rgba = Mat(frameHeight, frameWidth, CvType.CV_8UC4)
         val rgb = Mat()
         val hsv = Mat()
-        val gray = Mat()
-        val blurred = Mat()
-        val circles = Mat()
-        var roiHsv: Mat? = null
-        var roiGray: Mat? = null
+        val roiHsv: Mat
+        val mask = Mat()
+        val clean = Mat()
+        val hierarchy = Mat()
+        val contours = ArrayList<MatOfPoint>()
+        val kernel = Imgproc.getStructuringElement(
+            Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0)
+        )
 
         try {
             rgba.put(0, 0, packed)
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
-            Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
-            Imgproc.GaussianBlur(gray, blurred, Size(5.0, 5.0), 1.2)
 
-            val left = (bounds.left * scale).toInt().coerceIn(0, width - 1)
-            val top = (bounds.top * scale).toInt().coerceIn(0, height - 1)
-            val right = (bounds.right * scale).toInt().coerceIn(left + 1, width)
-            val bottom = (bounds.bottom * scale).toInt().coerceIn(top + 1, height)
-            val rect = org.opencv.core.Rect(
-                left, top, right - left, bottom - top
-            )
-
+            val left = (bounds.left * scale).toInt().coerceIn(0, frameWidth - 2)
+            val top = (bounds.top * scale).toInt().coerceIn(0, frameHeight - 2)
+            val right = (bounds.right * scale).toInt().coerceIn(left + 2, frameWidth)
+            val bottom = (bounds.bottom * scale).toInt().coerceIn(top + 2, frameHeight)
+            val rect = org.opencv.core.Rect(left, top, right - left, bottom - top)
             roiHsv = Mat(hsv, rect)
-            roiGray = Mat(blurred, rect)
 
-            val expectedRadius = ((right - left) / 30.0) * 0.5
-            val minRadius = max(3, (expectedRadius * 0.55).toInt())
-            val maxRadius = max(minRadius + 1, (expectedRadius * 1.55).toInt())
-            val minDistance = max(5.0, expectedRadius * 1.45)
-
-            Imgproc.HoughCircles(
-                roiGray,
-                circles,
-                Imgproc.HOUGH_GRADIENT,
-                1.2,
-                minDistance,
-                100.0,
-                22.0,
-                minRadius,
-                maxRadius
-            )
-
-            val result = ArrayList<BallPoint>()
-            val count = min(circles.cols(), 16)
-
-            for (i in 0 until count) {
-                val circle = circles.get(0, i) ?: continue
-                if (circle.size < 3) continue
-
-                val localX = circle[0]
-                val localY = circle[1]
-                val radius = circle[2]
-                val sampleX = localX.toInt().coerceIn(0, roiHsv.cols() - 1)
-                val sampleY = localY.toInt().coerceIn(0, roiHsv.rows() - 1)
-                val hsvPixel = roiHsv.get(sampleY, sampleX) ?: continue
-                if (hsvPixel.size < 3) continue
-
-                val hue = hsvPixel[0]
-                val saturation = hsvPixel[1]
-                val value = hsvPixel[2]
-
-                val color = when {
-                    value < 55.0 -> Color.BLACK
-                    saturation < 55.0 && value > 150.0 -> Color.WHITE
-                    hue < 10.0 || hue >= 170.0 -> Color.RED
-                    hue < 22.0 -> Color.rgb(255, 140, 0)
-                    hue < 36.0 -> Color.YELLOW
-                    hue < 88.0 -> Color.GREEN
-                    hue < 132.0 -> Color.BLUE
-                    else -> Color.MAGENTA
+            // Estimate the felt colour from several small patches around the table centre.
+            val centerX = roiHsv.cols() / 2
+            val centerY = roiHsv.rows() / 2
+            val sampleH = ArrayList<Double>()
+            val sampleS = ArrayList<Double>()
+            val sampleV = ArrayList<Double>()
+            for (dy in -7..7 step 2) {
+                for (dx in -7..7 step 2) {
+                    val sx = (centerX + dx).coerceIn(0, roiHsv.cols() - 1)
+                    val sy = (centerY + dy).coerceIn(0, roiHsv.rows() - 1)
+                    val p = roiHsv.get(sy, sx) ?: continue
+                    if (p.size >= 3) {
+                        sampleH.add(p[0])
+                        sampleS.add(p[1])
+                        sampleV.add(p[2])
+                    }
                 }
+            }
+            if (sampleH.isEmpty()) return emptyList()
 
-                result.add(
-                    BallPoint(
-                        x = ((left + localX) / scale).toFloat(),
-                        y = ((top + localY) / scale).toFloat(),
-                        radius = (radius / scale).toFloat(),
-                        color = color
-                    )
-                )
+            fun medianValue(values: List<Double>): Double {
+                val sorted = values.sorted()
+                return sorted[sorted.size / 2]
             }
 
-            return result
+            val clothH = medianValue(sampleH)
+            val clothS = medianValue(sampleS)
+            val clothV = medianValue(sampleV)
+
+            // Segment pixels that differ from the felt: coloured balls, white areas and dark balls.
+            val maskBytes = ByteArray(roiHsv.rows() * roiHsv.cols())
+            for (y in 0 until roiHsv.rows()) {
+                for (x in 0 until roiHsv.cols()) {
+                    val p = roiHsv.get(y, x) ?: continue
+                    if (p.size < 3) continue
+                    val hueDeltaRaw = abs(p[0] - clothH)
+                    val hueDelta = min(hueDeltaRaw, 180.0 - hueDeltaRaw)
+                    val satDelta = abs(p[1] - clothS)
+                    val valueDelta = abs(p[2] - clothV)
+
+                    val vividBall = hueDelta > 9.0 && (satDelta > 22.0 || valueDelta > 28.0)
+                    val whiteBall = p[1] < 85.0 && p[2] > 178.0 && clothV < 220.0
+                    val darkBall = p[2] < 58.0 && clothV > 65.0
+                    if (vividBall || whiteBall || darkBall) {
+                        maskBytes[y * roiHsv.cols() + x] = 0xFF.toByte()
+                    }
+                }
+            }
+            mask.put(0, 0, maskBytes)
+
+            Imgproc.morphologyEx(mask, clean, Imgproc.MORPH_OPEN, kernel)
+            Imgproc.morphologyEx(clean, mask, Imgproc.MORPH_CLOSE, kernel)
+            Imgproc.findContours(
+                mask, contours, hierarchy,
+                Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE
+            )
+
+            val tableWidth = (right - left).toDouble()
+            // On a pool table, a ball is roughly one-fortieth to one-sixtieth of table width.
+            val expectedRadius = tableWidth / 48.0
+            val minRadius = max(3.0, expectedRadius * 0.48)
+            val maxRadius = max(minRadius + 1.0, expectedRadius * 1.75)
+            val found = ArrayList<BallPoint>()
+
+            for (contour in contours) {
+                val area = Imgproc.contourArea(contour)
+                if (area < Math.PI * minRadius * minRadius * 0.30) continue
+                if (area > Math.PI * maxRadius * maxRadius * 2.6) continue
+
+                val rectBox = Imgproc.boundingRect(contour)
+                if (rectBox.width <= 0 || rectBox.height <= 0) continue
+                val aspect = rectBox.width.toDouble() / rectBox.height.toDouble()
+                if (aspect !in 0.58..1.72) continue
+
+                val curve = MatOfPoint2f(*contour.toArray())
+                val center = Point()
+                val radiusArray = FloatArray(1)
+                try {
+                    Imgproc.minEnclosingCircle(curve, center, radiusArray)
+                    val radius = radiusArray[0].toDouble()
+                    if (radius !in minRadius..maxRadius) continue
+                    val perimeter = Imgproc.arcLength(curve, true)
+                    if (perimeter <= 0.0) continue
+                    val circularity = 4.0 * Math.PI * area / (perimeter * perimeter)
+                    if (circularity < 0.48) continue
+
+                    val absoluteX = (left + center.x) / scale
+                    val absoluteY = (top + center.y) / scale
+                    val absoluteRadius = radius / scale
+
+                    // Reject duplicate detections whose centres are nearly identical.
+                    val duplicate = found.any {
+                        val dx = it.x - absoluteX.toFloat()
+                        val dy = it.y - absoluteY.toFloat()
+                        dx * dx + dy * dy < (absoluteRadius * 1.1).let { d -> d * d }.toFloat()
+                    }
+                    if (duplicate) continue
+
+                    val color = when {
+                        clothV > 0.0 && pValueAt(roiHsv, center.x, center.y) < 65.0 -> Color.BLACK
+                        else -> Color.CYAN
+                    }
+                    found.add(
+                        BallPoint(
+                            absoluteX.toFloat(),
+                            absoluteY.toFloat(),
+                            absoluteRadius.toFloat(),
+                            color
+                        )
+                    )
+                } finally {
+                    curve.release()
+                }
+            }
+
+            // Keep the strongest geometrically valid candidates only.
+            return found.sortedByDescending { it.radius }.take(16)
         } catch (e: Exception) {
-            Log.e(TAG, "Ball detection failed", e)
+            Log.e(TAG, "Ball segmentation failed", e)
             return emptyList()
         } finally {
-            roiHsv?.release()
-            roiGray?.release()
+            roiHsv.release()
             rgba.release()
             rgb.release()
             hsv.release()
-            gray.release()
-            blurred.release()
-            circles.release()
+            mask.release()
+            clean.release()
+            hierarchy.release()
+            kernel.release()
+            for (contour in contours) contour.release()
         }
+    }
+
+    private fun pValueAt(hsv: Mat, x: Double, y: Double): Double {
+        val px = x.toInt().coerceIn(0, hsv.cols() - 1)
+        val py = y.toInt().coerceIn(0, hsv.rows() - 1)
+        val pixel = hsv.get(py, px) ?: return 255.0
+        return if (pixel.size >= 3) pixel[2] else 255.0
     }
 
     private fun findWhiteBallCandidate(
