@@ -1184,20 +1184,7 @@ class OverlayService : Service() {
 
             // Diagnostic panel removed to keep the gameplay overlay clear.
 
-            // Show the detected table area so detection can be checked visually.
-            data.bounds?.let { bounds ->
-                val x1 = drawX(bounds.left, bounds.top)
-                val y1 = drawY(bounds.left, bounds.top)
-                val x2 = drawX(bounds.right, bounds.bottom)
-                val y2 = drawY(bounds.right, bounds.bottom)
-                canvas.drawRect(
-                    min(x1, x2),
-                    min(y1, y2),
-                    max(x1, x2),
-                    max(y1, y2),
-                    tablePaint
-                )
-            }
+            // Table-boundary rectangle intentionally hidden.
 
             // Show several ranked options faintly; emphasize the best route.
             data.guides.forEachIndexed { index, guide ->
