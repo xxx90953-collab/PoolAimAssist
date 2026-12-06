@@ -957,50 +957,35 @@ class OverlayService : Service() {
             strokeWidth = 5f
         }
 
-        // Temporary diagnostic marker: confirms that the overlay window is visible.
-        private val testPaint = Paint(
+        private val tablePaint = Paint(
             Paint.ANTI_ALIAS_FLAG
         ).apply {
-            color = Color.MAGENTA
+            color = Color.GREEN
             style = Paint.Style.STROKE
-            strokeWidth = 8f
+            strokeWidth = 5f
         }
 
-        private val testTextPaint = Paint(
+        private val ballPaint = Paint(
             Paint.ANTI_ALIAS_FLAG
         ).apply {
-            color = Color.WHITE
-            textSize = 30f
-            style = Paint.Style.FILL
-            setShadowLayer(5f, 0f, 0f, Color.BLACK)
+            color = Color.CYAN
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+        }
+
+        private val guidePaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = Color.YELLOW
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(14f, 10f), 0f
+            )
         }
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-
-            // Draw this marker independently of table/ball detection.
-            if (width > 0 && height > 0) {
-                val centerX = width * 0.5f
-                val centerY = height * 0.5f
-
-                canvas.drawCircle(centerX, centerY, 38f, testPaint)
-                canvas.drawLine(
-                    centerX - 58f, centerY,
-                    centerX + 58f, centerY,
-                    testPaint
-                )
-                canvas.drawLine(
-                    centerX, centerY - 58f,
-                    centerX, centerY + 58f,
-                    testPaint
-                )
-                canvas.drawText(
-                    "OVERLAY TEST",
-                    centerX + 48f,
-                    centerY - 48f,
-                    testTextPaint
-                )
-            }
 
             val data = getData()
 
@@ -1012,32 +997,38 @@ class OverlayService : Service() {
                 return
             }
 
-            val scaleX =
-                width.toFloat() / data.imageWidth.toFloat()
-
-            val scaleY =
-                height.toFloat() / data.imageHeight.toFloat()
+            val scaleX = width.toFloat() / data.imageWidth.toFloat()
+            val scaleY = height.toFloat() / data.imageHeight.toFloat()
 
             canvas.save()
             canvas.scale(scaleX, scaleY)
 
+            // Show the detected table area so detection can be checked visually.
+            data.bounds?.let { bounds ->
+                canvas.drawRect(
+                    bounds.left,
+                    bounds.top,
+                    bounds.right,
+                    bounds.bottom,
+                    tablePaint
+                )
+            }
+
+            // Mark the detected cue ball. No target/trajectory is invented:
+            // object-ball detection is the next implementation stage.
             val ballX = data.ballX
             val ballY = data.ballY
 
             if (ballX.isFinite() && ballY.isFinite()) {
+                canvas.drawCircle(ballX, ballY, 24f, ballPaint)
                 canvas.drawLine(
-                    ballX - 34f,
-                    ballY,
-                    ballX + 34f,
-                    ballY,
+                    ballX - 34f, ballY,
+                    ballX + 34f, ballY,
                     ballPaint
                 )
-
                 canvas.drawLine(
-                    ballX,
-                    ballY - 34f,
-                    ballX,
-                    ballY + 34f,
+                    ballX, ballY - 34f,
+                    ballX, ballY + 34f,
                     ballPaint
                 )
             }
