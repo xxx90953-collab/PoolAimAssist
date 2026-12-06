@@ -1112,15 +1112,44 @@ class OverlayService : Service() {
             strokeWidth = 4f
         }
 
-        private val guidePaint = Paint(
+        // Separate visual channels: cue aim, object-ball path and bank marker.
+        private val cueAimPaint = Paint(
             Paint.ANTI_ALIAS_FLAG
         ).apply {
-            color = Color.YELLOW
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(16f, 9f), 0f
+            )
+        }
+
+        private val objectPathPaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = Color.CYAN
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+            pathEffect = null
+        }
+
+        private val bankMarkerPaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = Color.MAGENTA
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+            pathEffect = android.graphics.DashPathEffect(
+                floatArrayOf(8f, 7f), 0f
+            )
+        }
+
+        private val pocketMarkerPaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = Color.GREEN
             style = Paint.Style.STROKE
             strokeWidth = 3f
-            pathEffect = android.graphics.DashPathEffect(
-                floatArrayOf(14f, 10f), 0f
-            )
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -1170,11 +1199,12 @@ class OverlayService : Service() {
                 )
             }
 
-            // Draw ranked candidate paths for all detected object balls.
+            // Show several ranked options faintly; emphasize the best route.
             data.guides.forEachIndexed { index, guide ->
-                val alpha = if (index == 0) 235 else (125 - index * 7).coerceAtLeast(45)
-                guidePaint.alpha = alpha
-                ballPaint.alpha = alpha
+                val alpha = if (index == 0) 245 else (70 - index * 4).coerceAtLeast(22)
+                cueAimPaint.alpha = alpha
+                objectPathPaint.alpha = alpha
+                bankMarkerPaint.alpha = if (index == 0) 255 else alpha
                 val cueStartX = drawX(guide.cueX, guide.cueY)
                 val cueStartY = drawY(guide.cueX, guide.cueY)
                 val ghostX = drawX(guide.ghostX, guide.ghostY)
@@ -1184,22 +1214,33 @@ class OverlayService : Service() {
                 val pocketX = drawX(guide.pocketX, guide.pocketY)
                 val pocketY = drawY(guide.pocketX, guide.pocketY)
 
-                canvas.drawLine(cueStartX, cueStartY, ghostX, ghostY, guidePaint)
+                // Cue-ball travel to the ghost-ball contact point.
+                canvas.drawLine(cueStartX, cueStartY, ghostX, ghostY, cueAimPaint)
+                // Object-ball route to the pocket, including a one-rail bank.
                 if (guide.bankX != null && guide.bankY != null) {
                     val bankX = drawX(guide.bankX, guide.bankY)
                     val bankY = drawY(guide.bankX, guide.bankY)
-                    canvas.drawLine(targetX, targetY, bankX, bankY, ballPaint)
-                    canvas.drawLine(bankX, bankY, pocketX, pocketY, ballPaint)
-                    canvas.drawCircle(bankX, bankY, max(7f, guide.radius * 0.65f) * scaleX, guidePaint)
+                    canvas.drawLine(targetX, targetY, bankX, bankY, objectPathPaint)
+                    canvas.drawLine(bankX, bankY, pocketX, pocketY, objectPathPaint)
+                    if (index == 0) {
+                        canvas.drawCircle(bankX, bankY,
+                            max(9f, guide.radius * 0.8f) * scaleX, bankMarkerPaint)
+                    }
                 } else {
-                    canvas.drawLine(targetX, targetY, pocketX, pocketY, ballPaint)
+                    canvas.drawLine(targetX, targetY, pocketX, pocketY, objectPathPaint)
                 }
+
                 if (index == 0) {
-                    canvas.drawCircle(ghostX, ghostY, max(10f, guide.radius) * scaleX, guidePaint)
+                    // Ghost-ball contact ring and destination pocket marker.
+                    canvas.drawCircle(ghostX, ghostY,
+                        max(11f, guide.radius * 1.05f) * scaleX, cueAimPaint)
+                    canvas.drawCircle(pocketX, pocketY,
+                        max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }
             }
-            guidePaint.alpha = 255
-            ballPaint.alpha = 255
+            cueAimPaint.alpha = 255
+            objectPathPaint.alpha = 255
+            bankMarkerPaint.alpha = 255
 
             // Draw candidate object-ball detections; these are vision estimates,
             // not yet AI classifications or verified trajectory targets.
