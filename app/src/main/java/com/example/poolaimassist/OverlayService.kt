@@ -311,9 +311,14 @@ class OverlayService : Service() {
             pendingBounds = null
             pendingBoundsFrames = 0
 
-            return if (missedTableFrames <= 5) {
+            // Keep the last confirmed table rectangle through brief
+            // segmentation failures (balls, reflections and animations can
+            // temporarily break the cloth mask). At 140 ms per frame this
+            // gives the detector about 5.6 seconds to reacquire the table.
+            return if (missedTableFrames <= 40) {
                 previous
             } else {
+                Log.w(TAG, "Table not reacquired after $missedTableFrames frames")
                 null
             }
         }
