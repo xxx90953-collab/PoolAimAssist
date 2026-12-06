@@ -1248,15 +1248,34 @@ class OverlayService : Service() {
         private val predictionPathPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.YELLOW
             style = Paint.Style.STROKE
-            strokeWidth = 3.5f
-            alpha = 205
+            strokeWidth = 4f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            alpha = 220
         }
 
         private val stopPointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.YELLOW
             style = Paint.Style.FILL
-            alpha = 230
+            alpha = 240
         }
+
+        private val stopLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textAlign = Paint.Align.CENTER
+            textSize = 20f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+
+        private val simulatedBallColors = intArrayOf(
+            Color.WHITE, Color.CYAN, Color.MAGENTA, Color.rgb(255, 145, 0),
+            Color.rgb(80, 220, 110), Color.rgb(170, 120, 255),
+            Color.rgb(255, 90, 110), Color.rgb(80, 180, 255),
+            Color.rgb(230, 220, 70), Color.rgb(255, 120, 210),
+            Color.rgb(170, 230, 180), Color.rgb(255, 190, 90),
+            Color.rgb(130, 210, 220), Color.rgb(210, 170, 255),
+            Color.rgb(220, 220, 220), Color.rgb(180, 140, 100)
+        )
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
@@ -1292,8 +1311,15 @@ class OverlayService : Service() {
 
             // Table-boundary rectangle intentionally hidden.
 
-            // Show the simulated multi-ball outcome for the best-ranked shot.
+            // Draw an independent, colour-coded prediction for every ball.
+            // Ball 0 is the cue ball; IDs 1..N map to detected object balls.
             data.simulatedPaths.forEach { simulated ->
+                val ballColor = simulatedBallColors[
+                    simulated.id.coerceIn(0, simulatedBallColors.lastIndex)
+                ]
+                predictionPathPaint.color = ballColor
+                predictionPathPaint.alpha = if (simulated.id == 0) 245 else 220
+
                 if (simulated.points.size >= 2) {
                     val path = android.graphics.Path()
                     simulated.points.forEachIndexed { index, point ->
@@ -1301,16 +1327,36 @@ class OverlayService : Service() {
                         val py = drawY(point.first, point.second)
                         if (index == 0) path.moveTo(px, py) else path.lineTo(px, py)
                     }
-                    predictionPathPaint.alpha = if (simulated.id == 0) 230 else 165
                     canvas.drawPath(path, predictionPathPaint)
                 }
+
+                // Mark the predicted resting point of every ball, including
+                // balls that do not move in this simulated shot.
                 if (!simulated.pocketed) {
                     val stopX = drawX(simulated.stopX, simulated.stopY)
                     val stopY = drawY(simulated.stopX, simulated.stopY)
-                    canvas.drawCircle(stopX, stopY, 7f * scaleX, stopPointPaint)
-                    canvas.drawCircle(stopX, stopY, 13f * scaleX, pocketMarkerPaint)
+                    stopPointPaint.color = ballColor
+                    canvas.drawCircle(stopX, stopY, 9f * scaleX, stopPointPaint)
+                    canvas.drawCircle(stopX, stopY, 15f * scaleX, pocketMarkerPaint)
+                    if (simulated.id > 0) {
+                        stopLabelPaint.textSize = 18f * scaleX
+                        canvas.drawText(
+                            simulated.id.toString(), stopX,
+                            stopY - 20f * scaleX, stopLabelPaint
+                        )
+                    }
+                } else {
+                    // A small X indicates a ball predicted to enter a pocket.
+                    val px = drawX(simulated.stopX, simulated.stopY)
+                    val py = drawY(simulated.stopX, simulated.stopY)
+                    val arm = 10f * scaleX
+                    canvas.drawLine(px - arm, py - arm, px + arm, py + arm, predictionPathPaint)
+                    canvas.drawLine(px - arm, py + arm, px + arm, py - arm, predictionPathPaint)
                 }
             }
+            predictionPathPaint.color = Color.YELLOW
+            predictionPathPaint.alpha = 205
+            stopPointPaint.color = Color.YELLOW
 
             // Show several ranked options faintly; emphasize the best route.
             data.guides.forEachIndexed { index, guide ->
