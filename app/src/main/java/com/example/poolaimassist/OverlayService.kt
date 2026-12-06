@@ -86,6 +86,14 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
+    private var predictionThread: HandlerThread? = null
+    private var predictionHandler: Handler? = null
+
+    @Volatile
+    private var cachedGuides: List<TrajectoryCalculator.Guide> = emptyList()
+
+    @Volatile
+    private var cachedSimulatedPaths: List<BallPhysicsSimulator.BallPath> = emptyList()
 
     @Volatile
     private var lastBallX = Float.NaN
@@ -177,6 +185,8 @@ class OverlayService : Service() {
             }
 
             captureHandler = Handler(captureThread!!.looper)
+            predictionThread = HandlerThread("PoolAimPrediction").also { it.start() }
+            predictionHandler = Handler(predictionThread!!.looper)
 
             val manager = getSystemService(
                 Context.MEDIA_PROJECTION_SERVICE
@@ -303,11 +313,14 @@ class OverlayService : Service() {
             ballDetectionFrameCounter++
             if (ballDetectionFrameCounter % 4 == 0) {
                 detectedBalls = detectBalls(image, bounds)
+                schedulePredictionUpdate(bounds)
             }
         } else {
             lastBallX = Float.NaN
             lastBallY = Float.NaN
             detectedBalls = emptyList()
+            cachedGuides = emptyList()
+            cachedSimulatedPaths = emptyList()
             overlay?.postInvalidate()
         }
     }
@@ -991,6 +1004,79 @@ class OverlayService : Service() {
         }
     }
 
+    private fun schedulePredictionUpdate(bounds: TableBounds) {
+        val cueX = lastBallX
+        val cueY = lastBallY
+        val ballsSnapshot = detectedBalls.toList()
+        val handler = predictionHandler ?: return
+
+        handler.removeCallbacksAndMessages(null)
+        handler.post {
+            if (!cueX.isFinite() || !cueY.isFinite()) {
+                cachedGuides = emptyList()
+                cachedSimulatedPaths = emptyList()
+                overlay?.postInvalidate()
+                return@post
+            }
+
+            val table = TrajectoryCalculator.Table(
+                bounds.left, bounds.top, bounds.right, bounds.bottom
+            )
+            val targetBalls = ballsSnapshot.map {
+                TrajectoryCalculator.Ball(it.x, it.y, it.radius)
+            }
+            val guides = TrajectoryCalculator.calculateAll(
+                cueX, cueY, targetBalls, table, 12
+            )
+            cachedGuides = guides
+
+            val guide = guides.firstOrNull()
+            if (guide == null) {
+                cachedSimulatedPaths = emptyList()
+                overlay?.postInvalidate()
+                return@post
+            }
+
+            val dx = guide.ghostX - guide.cueX
+            val dy = guide.ghostY - guide.cueY
+            val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+            val radius = ballsSnapshot.map { it.radius }.sorted()
+                .let {
+                    if (it.isEmpty()) (bounds.right - bounds.left) / 48f
+                    else it[it.size / 2]
+                }
+
+            val simulationBalls = buildList {
+                add(BallPhysicsSimulator.Ball(0, cueX, cueY, radius))
+                ballsSnapshot.forEachIndexed { index, ball ->
+                    val separation = kotlin.math.hypot(ball.x - cueX, ball.y - cueY)
+                    if (separation > radius * 1.5f) {
+                        add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
+                    }
+                }
+            }
+            val physicsTable = BallPhysicsSimulator.Table(
+                bounds.left, bounds.top, bounds.right, bounds.bottom
+            )
+            val pocketRadius = radius * 1.65f
+            val midX = (bounds.left + bounds.right) * 0.5f
+            val pockets = listOf(
+                BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
+                BallPhysicsSimulator.Pocket(midX, bounds.top, pocketRadius),
+                BallPhysicsSimulator.Pocket(bounds.right, bounds.top, pocketRadius),
+                BallPhysicsSimulator.Pocket(bounds.left, bounds.bottom, pocketRadius),
+                BallPhysicsSimulator.Pocket(midX, bounds.bottom, pocketRadius),
+                BallPhysicsSimulator.Pocket(bounds.right, bounds.bottom, pocketRadius)
+            )
+            cachedSimulatedPaths = BallPhysicsSimulator.simulate(
+                simulationBalls, 0,
+                dx / length * 850f, dy / length * 850f,
+                physicsTable, pockets
+            ).paths
+            overlay?.postInvalidate()
+        }
+    }
+
     private fun showOverlay() {
         windowManager = getSystemService(
             WINDOW_SERVICE
@@ -1004,66 +1090,8 @@ class OverlayService : Service() {
                 tableBounds,
                 actualImageWidth,
                 actualImageHeight,
-                if (tableBounds != null && lastBallX.isFinite() && lastBallY.isFinite()) {
-                    TrajectoryCalculator.calculateAll(
-                        lastBallX,
-                        lastBallY,
-                        detectedBalls.map {
-                            TrajectoryCalculator.Ball(it.x, it.y, it.radius)
-                        },
-                        TrajectoryCalculator.Table(
-                            tableBounds!!.left,
-                            tableBounds!!.top,
-                            tableBounds!!.right,
-                            tableBounds!!.bottom
-                        ),
-                        12
-                    )
-                } else emptyList(),
-                run {
-                    val bounds = tableBounds
-                    val cueX = lastBallX
-                    val cueY = lastBallY
-                    val guide = if (bounds != null && cueX.isFinite() && cueY.isFinite()) {
-                        TrajectoryCalculator.calculate(
-                            cueX, cueY,
-                            detectedBalls.map { TrajectoryCalculator.Ball(it.x, it.y, it.radius) },
-                            TrajectoryCalculator.Table(bounds.left, bounds.top, bounds.right, bounds.bottom)
-                        )
-                    } else null
-                    if (bounds == null || guide == null) emptyList() else {
-                        val dx = guide.ghostX - guide.cueX
-                        val dy = guide.ghostY - guide.cueY
-                        val length = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
-                        val radius = (detectedBalls.map { it.radius }.sorted()
-                            .let { if (it.isEmpty()) (bounds.right - bounds.left) / 48f else it[it.size / 2] })
-                        val simulationBalls = buildList {
-                            add(BallPhysicsSimulator.Ball(0, cueX, cueY, radius))
-                            detectedBalls.forEachIndexed { index, ball ->
-                                val separation = kotlin.math.hypot(ball.x - cueX, ball.y - cueY)
-                                if (separation > radius * 1.5f) {
-                                    add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
-                                }
-                            }
-                        }
-                        val table = BallPhysicsSimulator.Table(bounds.left, bounds.top, bounds.right, bounds.bottom)
-                        val pocketRadius = radius * 1.65f
-                        val midX = (bounds.left + bounds.right) * 0.5f
-                        val pockets = listOf(
-                            BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
-                            BallPhysicsSimulator.Pocket(midX, bounds.top, pocketRadius),
-                            BallPhysicsSimulator.Pocket(bounds.right, bounds.top, pocketRadius),
-                            BallPhysicsSimulator.Pocket(bounds.left, bounds.bottom, pocketRadius),
-                            BallPhysicsSimulator.Pocket(midX, bounds.bottom, pocketRadius),
-                            BallPhysicsSimulator.Pocket(bounds.right, bounds.bottom, pocketRadius)
-                        )
-                        BallPhysicsSimulator.simulate(
-                            simulationBalls, 0,
-                            dx / length * 850f, dy / length * 850f,
-                            table, pockets
-                        ).paths
-                    }
-                }
+                cachedGuides,
+                cachedSimulatedPaths
             )
         }
 
@@ -1134,6 +1162,13 @@ class OverlayService : Service() {
 
         captureWidth = 1
         captureHeight = 1
+
+        predictionHandler?.removeCallbacksAndMessages(null)
+        predictionThread?.quitSafely()
+        predictionThread = null
+        predictionHandler = null
+        cachedGuides = emptyList()
+        cachedSimulatedPaths = emptyList()
 
         captureThread?.quitSafely()
         captureThread = null
