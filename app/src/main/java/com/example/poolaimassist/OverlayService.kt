@@ -957,8 +957,50 @@ class OverlayService : Service() {
             strokeWidth = 5f
         }
 
+        // Temporary diagnostic marker: confirms that the overlay window is visible.
+        private val testPaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = Color.MAGENTA
+            style = Paint.Style.STROKE
+            strokeWidth = 8f
+        }
+
+        private val testTextPaint = Paint(
+            Paint.ANTI_ALIAS_FLAG
+        ).apply {
+            color = Color.WHITE
+            textSize = 30f
+            style = Paint.Style.FILL
+            setShadowLayer(5f, 0f, 0f, Color.BLACK)
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+
+            // Draw this marker independently of table/ball detection.
+            if (width > 0 && height > 0) {
+                val centerX = width * 0.5f
+                val centerY = height * 0.5f
+
+                canvas.drawCircle(centerX, centerY, 38f, testPaint)
+                canvas.drawLine(
+                    centerX - 58f, centerY,
+                    centerX + 58f, centerY,
+                    testPaint
+                )
+                canvas.drawLine(
+                    centerX, centerY - 58f,
+                    centerX, centerY + 58f,
+                    testPaint
+                )
+                canvas.drawText(
+                    "OVERLAY TEST",
+                    centerX + 48f,
+                    centerY - 48f,
+                    testTextPaint
+                )
+            }
 
             val data = getData()
 
