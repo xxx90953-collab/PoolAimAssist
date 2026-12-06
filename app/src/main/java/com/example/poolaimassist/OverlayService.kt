@@ -397,46 +397,28 @@ class OverlayService : Service() {
 
         val width = image.width
         val height = image.height
-
-        if (width < 100 || height < 100) {
-            return null
-        }
+        if (width < 100 || height < 100) return null
 
         val plane = image.planes[0]
         val buffer = plane.buffer.duplicate()
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
-
         if (pixelStride < 4) return null
 
-        val scale = min(
-            1.0,
-            640.0 / max(width, height).toDouble()
-        )
-
+        val scale = min(1.0, 720.0 / max(width, height).toDouble())
         val smallWidth = max(1, (width * scale).toInt())
         val smallHeight = max(1, (height * scale).toInt())
-
         val packed = ByteArray(smallWidth * smallHeight * 4)
 
         for (y in 0 until smallHeight) {
             val sourceY = y.toLong() * height / smallHeight
             val rowOffset = sourceY.toInt() * rowStride
             val outputOffset = y * smallWidth * 4
-
             for (x in 0 until smallWidth) {
                 val sourceX = x.toLong() * width / smallWidth
-                val inputIndex =
-                    rowOffset + sourceX.toInt() * pixelStride
-
-                if (inputIndex < 0 ||
-                    inputIndex + 3 >= buffer.limit()
-                ) {
-                    continue
-                }
-
+                val inputIndex = rowOffset + sourceX.toInt() * pixelStride
+                if (inputIndex < 0 || inputIndex + 3 >= buffer.limit()) continue
                 val outputIndex = outputOffset + x * 4
-
                 packed[outputIndex] = buffer.get(inputIndex)
                 packed[outputIndex + 1] = buffer.get(inputIndex + 1)
                 packed[outputIndex + 2] = buffer.get(inputIndex + 2)
@@ -446,190 +428,103 @@ class OverlayService : Service() {
 
         val rgba = Mat(smallHeight, smallWidth, CvType.CV_8UC4)
         val rgb = Mat()
-        val lab = Mat()
+        val hsv = Mat()
         val mask = Mat()
         val cleaned = Mat()
         val hierarchy = Mat()
-
         val closeKernel = Imgproc.getStructuringElement(
-            Imgproc.MORPH_ELLIPSE,
-            Size(11.0, 11.0)
+            Imgproc.MORPH_ELLIPSE, Size(15.0, 15.0)
         )
-
         val openKernel = Imgproc.getStructuringElement(
-            Imgproc.MORPH_ELLIPSE,
-            Size(3.0, 3.0)
+            Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0)
         )
-
         val contours = ArrayList<MatOfPoint>()
 
         try {
             rgba.put(0, 0, packed)
+            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
 
-            // Convert ImageReader's four-channel RGBA frame to RGB first.
-            Imgproc.cvtColor(
-                rgba,
-                rgb,
-                Imgproc.COLOR_RGBA2RGB
-            )
-
-            Imgproc.cvtColor(
-                rgb,
-                lab,
-                Imgproc.COLOR_RGB2Lab
-            )
-
-            // Estimate the cloth colour around the centre of the table.
-            val centerX = smallWidth / 2
-            val centerY = smallHeight / 2
-            val radius = max(
-                3,
-                min(8, min(smallWidth, smallHeight) / 70)
-            )
-
-            val lightValues = ArrayList<Double>()
-            val aValues = ArrayList<Double>()
-            val bValues = ArrayList<Double>()
-
-            val startY = (centerY - radius).coerceAtLeast(0)
-            val endY = (centerY + radius).coerceAtMost(smallHeight - 1)
-            val startX = (centerX - radius).coerceAtLeast(0)
-            val endX = (centerX + radius).coerceAtMost(smallWidth - 1)
-
-            for (y in startY..endY) {
-                for (x in startX..endX) {
-                    val pixel = lab.get(y, x) ?: continue
-
-                    if (pixel.size >= 3) {
-                        lightValues.add(pixel[0])
-                        aValues.add(pixel[1])
-                        bValues.add(pixel[2])
-                    }
-                }
-            }
-
-            if (lightValues.isEmpty()) return null
-
-            fun median(values: List<Double>): Double {
-                val sorted = values.sorted()
-                return sorted[sorted.size / 2]
-            }
-
-            val medianL = median(lightValues)
-            val medianA = median(aValues)
-            val medianB = median(bValues)
-
+            // Do not sample only the screen centre: the cue ball or a UI panel
+            // may cover that point. Search for large saturated felt regions.
             Core.inRange(
-                lab,
-                Scalar(
-                    (medianL - 38.0).coerceAtLeast(0.0),
-                    (medianA - 32.0).coerceAtLeast(0.0),
-                    (medianB - 32.0).coerceAtLeast(0.0)
-                ),
-                Scalar(
-                    (medianL + 38.0).coerceAtMost(255.0),
-                    (medianA + 32.0).coerceAtMost(255.0),
-                    (medianB + 32.0).coerceAtMost(255.0)
-                ),
+                hsv,
+                Scalar(0.0, 38.0, 28.0),
+                Scalar(180.0, 255.0, 250.0),
                 mask
             )
 
             Imgproc.morphologyEx(
-                mask,
-                cleaned,
-                Imgproc.MORPH_CLOSE,
-                closeKernel
+                mask, cleaned, Imgproc.MORPH_CLOSE, closeKernel
             )
-
             Imgproc.morphologyEx(
-                cleaned,
-                mask,
-                Imgproc.MORPH_OPEN,
-                openKernel
+                cleaned, mask, Imgproc.MORPH_OPEN, openKernel
             )
-
             Imgproc.findContours(
-                mask,
-                contours,
-                hierarchy,
-                Imgproc.RETR_EXTERNAL,
-                Imgproc.CHAIN_APPROX_SIMPLE
+                mask, contours, hierarchy,
+                Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE
             )
 
+            val screenArea = smallWidth.toDouble() * smallHeight.toDouble()
+            val screenShort = min(smallWidth, smallHeight).toDouble()
+            val screenLong = max(smallWidth, smallHeight).toDouble()
             var bestScore = Double.NEGATIVE_INFINITY
             var bestBounds: TableBounds? = null
 
             for (contour in contours) {
-                val area = Imgproc.contourArea(contour)
+                val contourArea = Imgproc.contourArea(contour)
+                if (contourArea < screenArea * 0.055) continue
 
-                if (area < smallWidth.toDouble() *
-                    smallHeight.toDouble() * 0.07
-                ) {
-                    continue
-                }
+                val rect = Imgproc.boundingRect(contour)
+                if (rect.width <= 0 || rect.height <= 0) continue
 
-                val curve = MatOfPoint2f(*contour.toArray())
+                val longSide = max(rect.width, rect.height).toDouble()
+                val shortSide = min(rect.width, rect.height).toDouble()
+                val ratio = longSide / shortSide
+                val areaFraction = rect.width.toDouble() *
+                    rect.height.toDouble() / screenArea
 
-                try {
-                    val rect = Imgproc.boundingRect(contour)
+                // Accept both landscape and portrait game layouts.
+                if (ratio !in 1.30..2.85) continue
+                if (areaFraction !in 0.09..0.86) continue
+                if (longSide < screenLong * 0.32) continue
+                if (shortSide < screenShort * 0.22) continue
 
-                    if (rect.width <= 0 || rect.height <= 0) {
-                        continue
-                    }
+                val rectangularity = (
+                    contourArea / (rect.width.toDouble() * rect.height.toDouble())
+                ).coerceIn(0.0, 1.0)
+                if (rectangularity < 0.32) continue
 
-                    val ratio =
-                        rect.width.toDouble() / rect.height.toDouble()
+                val centerX = rect.x + rect.width / 2.0
+                val centerY = rect.y + rect.height / 2.0
+                if (centerX < smallWidth * 0.04 ||
+                    centerX > smallWidth * 0.96 ||
+                    centerY < smallHeight * 0.04 ||
+                    centerY > smallHeight * 0.96
+                ) continue
 
-                    val areaFraction =
-                        rect.width.toDouble() *
-                        rect.height.toDouble() /
-                        (smallWidth.toDouble() * smallHeight.toDouble())
+                val ratioScore = 1.0 -
+                    (abs(ratio - 2.0) / 2.0).coerceIn(0.0, 0.7)
+                val score = areaFraction * rectangularity * ratioScore
 
-                    if (ratio !in 1.35..2.75) continue
-                    if (areaFraction !in 0.10..0.80) continue
-                    if (rect.width < smallWidth * 0.34) continue
-                    if (rect.height < smallHeight * 0.24) continue
-
-                    val rectangularity =
-                        (area /
-                            (rect.width.toDouble() * rect.height.toDouble()))
-                            .coerceIn(0.0, 1.0)
-
-                    if (rectangularity < 0.40) continue
-
-                    val score =
-                        areaFraction *
-                        rectangularity *
-                        (1.0 -
-                            (abs(ratio - 2.0) / 2.0).coerceAtMost(0.5))
-
-                    if (score > bestScore) {
-                        bestScore = score
-
-                        val scaleX =
-                            width.toFloat() / smallWidth.toFloat()
-
-                        val scaleY =
-                            height.toFloat() / smallHeight.toFloat()
-
-                        bestBounds = TableBounds(
-                            (rect.x * scaleX).coerceAtLeast(0f),
-                            (rect.y * scaleY).coerceAtLeast(0f),
-                            ((rect.x + rect.width) * scaleX)
-                                .coerceAtMost(width.toFloat()),
-                            ((rect.y + rect.height) * scaleY)
-                                .coerceAtMost(height.toFloat())
-                        )
-                    }
-                } finally {
-                    curve.release()
+                if (score > bestScore) {
+                    bestScore = score
+                    val scaleX = width.toFloat() / smallWidth.toFloat()
+                    val scaleY = height.toFloat() / smallHeight.toFloat()
+                    bestBounds = TableBounds(
+                        (rect.x * scaleX).coerceAtLeast(0f),
+                        (rect.y * scaleY).coerceAtLeast(0f),
+                        ((rect.x + rect.width) * scaleX).coerceAtMost(width.toFloat()),
+                        ((rect.y + rect.height) * scaleY).coerceAtMost(height.toFloat())
+                    )
                 }
             }
 
             if (bestBounds == null) {
-                Log.d(TAG, "No valid table region found")
+                Log.d(TAG, "No saturated rectangular table region found")
+            } else {
+                Log.d(TAG, "Table candidate found: $bestBounds")
             }
-
             return bestBounds
 
         } catch (e: Exception) {
@@ -638,16 +533,13 @@ class OverlayService : Service() {
         } finally {
             rgba.release()
             rgb.release()
-            lab.release()
+            hsv.release()
             mask.release()
             cleaned.release()
             hierarchy.release()
             closeKernel.release()
             openKernel.release()
-
-            for (contour in contours) {
-                contour.release()
-            }
+            for (contour in contours) contour.release()
         }
     }
 
