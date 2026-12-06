@@ -106,6 +106,12 @@ class OverlayService : Service() {
     @Volatile
     private var captureHeight = 1
 
+    @Volatile
+    private var actualImageWidth = 1
+
+    @Volatile
+    private var actualImageHeight = 1
+
     private var openCvReady = false
     private var lastProcessedAt = 0L
     private var pendingBounds: TableBounds? = null
@@ -256,6 +262,11 @@ class OverlayService : Service() {
     }
 
     private fun analyzeFrame(image: Image) {
+        // Use the dimensions of the actual ImageReader frame, not the
+        // requested VirtualDisplay dimensions; OEMs may deliver different sizes.
+        actualImageWidth = image.width
+        actualImageHeight = image.height
+
         val candidate = findTableBounds(image)
 
         val bounds = stabilizeBounds(
@@ -972,8 +983,8 @@ class OverlayService : Service() {
                 lastBallY,
                 detectedBalls,
                 tableBounds,
-                captureWidth,
-                captureHeight
+                actualImageWidth,
+                actualImageHeight
             )
         }
 
@@ -1141,15 +1152,31 @@ class OverlayService : Service() {
                 style = Paint.Style.FILL
                 typeface = android.graphics.Typeface.DEFAULT
             }
+            val rotated = data.imageWidth > data.imageHeight && width < height
             canvas.drawRoundRect(
-                24f, 42f, 610f, 138f, 12f, 12f, diagnosticBg
+                18f, 34f, (width - 18f).toFloat(), 190f,
+                12f, 12f, diagnosticBg
             )
-            canvas.drawText("OVERLAY ACTIVE", 40f, 78f, diagnosticTitle)
+            canvas.drawText("OVERLAY ACTIVE", 32f, 66f, diagnosticTitle)
             val tableStatus = if (data.bounds != null) "TABLE: FOUND" else "TABLE: NOT FOUND"
             canvas.drawText(
                 "$tableStatus   BALLS: ${data.balls.size}",
-                40f, 116f, diagnosticStatus
+                32f, 98f, diagnosticStatus
             )
+            canvas.drawText(
+                "IMAGE: ${data.imageWidth}x${data.imageHeight}  VIEW: ${width}x${height}",
+                32f, 130f, diagnosticStatus
+            )
+            canvas.drawText(
+                "ROTATED: $rotated",
+                32f, 162f, diagnosticStatus
+            )
+            data.bounds?.let { b ->
+                canvas.drawText(
+                    "BOX: ${b.left.toInt()},${b.top.toInt()} - ${b.right.toInt()},${b.bottom.toInt()}",
+                    32f, 184f, diagnosticStatus
+                )
+            }
 
             // Show the detected table area so detection can be checked visually.
             data.bounds?.let { bounds ->
