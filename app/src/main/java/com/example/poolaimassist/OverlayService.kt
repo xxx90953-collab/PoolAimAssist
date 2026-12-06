@@ -716,8 +716,8 @@ class OverlayService : Service() {
             val sampleV = ArrayList<Double>()
             for (dy in -7..7 step 2) {
                 for (dx in -7..7 step 2) {
-                    val sx = (centerX + dx).coerceIn(0, roiHsv.cols() - 1)
-                    val sy = (centerY + dy).coerceIn(0, roiHsv.rows() - 1)
+                    val sx = (centerX + dx).coerceIn(0, hsvRoi.cols() - 1)
+                    val sy = (centerY + dy).coerceIn(0, hsvRoi.rows() - 1)
                     val p = hsvRoi.get(sy, sx) ?: continue
                     if (p.size >= 3) {
                         sampleH.add(p[0])
@@ -738,9 +738,9 @@ class OverlayService : Service() {
             val clothV = medianValue(sampleV)
 
             // Segment pixels that differ from the felt: coloured balls, white areas and dark balls.
-            val maskBytes = ByteArray(roiHsv.rows() * roiHsv.cols())
-            for (y in 0 until roiHsv.rows()) {
-                for (x in 0 until roiHsv.cols()) {
+            val maskBytes = ByteArray(hsvRoi.rows() * hsvRoi.cols())
+            for (y in 0 until hsvRoi.rows()) {
+                for (x in 0 until hsvRoi.cols()) {
                     val p = roiHsv.get(y, x) ?: continue
                     if (p.size < 3) continue
                     val hueDeltaRaw = abs(p[0] - clothH)
@@ -752,7 +752,7 @@ class OverlayService : Service() {
                     val whiteBall = p[1] < 85.0 && p[2] > 178.0 && clothV < 220.0
                     val darkBall = p[2] < 58.0 && clothV > 65.0
                     if (vividBall || whiteBall || darkBall) {
-                        maskBytes[y * roiHsv.cols() + x] = 0xFF.toByte()
+                        maskBytes[y * hsvRoi.cols() + x] = 0xFF.toByte()
                     }
                 }
             }
