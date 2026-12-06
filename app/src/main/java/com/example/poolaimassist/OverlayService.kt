@@ -1012,7 +1012,7 @@ class OverlayService : Service() {
 
         handler.removeCallbacksAndMessages(null)
         handler.post {
-            if (!cueX.isFinite() || !cueY.isFinite() || ballsSnapshot.isEmpty()) {
+            if (ballsSnapshot.isEmpty()) {
                 cachedGuides = emptyList()
                 cachedSimulatedPaths = emptyList()
                 overlay?.postInvalidate()
@@ -1025,9 +1025,12 @@ class OverlayService : Service() {
             val targets = ballsSnapshot.map {
                 TrajectoryCalculator.Ball(it.x, it.y, it.radius)
             }
-            val guides = TrajectoryCalculator.calculateAll(
-                cueX, cueY, targets, table, 48
-            )
+            val cueIsValid = cueX.isFinite() && cueY.isFinite()
+            val guides = if (cueIsValid) {
+                TrajectoryCalculator.calculateAll(cueX, cueY, targets, table, 48)
+            } else {
+                emptyList()
+            }
             cachedGuides = guides
 
             val medianRadius = ballsSnapshot.map { it.radius }.sorted()
@@ -1035,7 +1038,9 @@ class OverlayService : Service() {
                 .coerceAtLeast(2f)
 
             val simulationBalls = buildList {
-                add(BallPhysicsSimulator.Ball(0, cueX, cueY, medianRadius))
+                if (cueIsValid) {
+                    add(BallPhysicsSimulator.Ball(0, cueX, cueY, medianRadius))
+                }
                 ballsSnapshot.forEachIndexed { index, ball ->
                     add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
                 }
@@ -1043,8 +1048,9 @@ class OverlayService : Service() {
             val physicsTable = BallPhysicsSimulator.Table(
                 bounds.left, bounds.top, bounds.right, bounds.bottom
             )
-            val pocketRadius = medianRadius * 1.65f
             val midX = (bounds.left + bounds.right) * 0.5f
+            val midY = (bounds.top + bounds.bottom) * 0.5f
+            val pocketRadius = medianRadius * 1.65f
             val pockets = listOf(
                 BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
                 BallPhysicsSimulator.Pocket(midX, bounds.top, pocketRadius),
@@ -1062,60 +1068,82 @@ class OverlayService : Service() {
                 maxSeconds = 6f
             )
 
-            // Run one short, independent what-if shot toward each detected ball.
-            // Keep the longest meaningful path for each ball so every object ball
-            // receives its own visible route and predicted resting point.
+            // First try the cue-ball shot planner. Keep the longest real
+            // object-ball movement produced by any candidate shot.
             val bestPathByBall = HashMap<Int, BallPhysicsSimulator.BallPath>()
-            for ((index, target) in ballsSnapshot.withIndex()) {
-                val targetId = index + 1
-                val guide = guides
-                    .filter {
-                        kotlin.math.hypot(it.targetX - target.x, it.targetY - target.y) <
-                            medianRadius * 1.5f
-                    }
-                    .minByOrNull { it.score }
-
-                val aimX = guide?.ghostX ?: target.x
-                val aimY = guide?.ghostY ?: target.y
-                val dx = aimX - cueX
-                val dy = aimY - cueY
-                val length = kotlin.math.hypot(dx, dy)
-                if (length < medianRadius * 1.5f) continue
-
-                val result = BallPhysicsSimulator.simulate(
-                    simulationBalls,
-                    0,
-                    dx / length * 520f,
-                    dy / length * 520f,
-                    physicsTable,
-                    pockets,
-                    config
-                )
-
-                for (path in result.paths) {
-                    if (path.id == 0 || path.points.size < 2) continue
-                    val first = path.points.first()
-                    val travelled = path.points.maxOf {
-                        kotlin.math.hypot(it.first - first.first, it.second - first.second)
-                    }
-                    if (travelled < medianRadius * 0.20f) continue
-
-                    val previous = bestPathByBall[path.id]
-                    val previousFirst = previous?.points?.firstOrNull()
-                    val previousTravel = if (previous != null && previousFirst != null) {
-                        previous.points.maxOf {
-                            kotlin.math.hypot(
-                                it.first - previousFirst.first,
-                                it.second - previousFirst.second
-                            )
+            if (cueIsValid) {
+                for (target in ballsSnapshot) {
+                    val guide = guides
+                        .filter {
+                            kotlin.math.hypot(it.targetX - target.x, it.targetY - target.y) <
+                                medianRadius * 1.5f
                         }
-                    } else -1f
+                        .minByOrNull { it.score } ?: continue
 
-                    if (travelled > previousTravel) bestPathByBall[path.id] = path
+                    val dx = guide.ghostX - cueX
+                    val dy = guide.ghostY - cueY
+                    val length = kotlin.math.hypot(dx, dy)
+                    if (length < medianRadius * 1.5f) continue
+
+                    val result = BallPhysicsSimulator.simulate(
+                        simulationBalls, 0,
+                        dx / length * 520f, dy / length * 520f,
+                        physicsTable, pockets, config
+                    )
+                    for (path in result.paths) {
+                        if (path.id == 0 || path.points.size < 2) continue
+                        val first = path.points.first()
+                        val travelled = path.points.maxOf {
+                            kotlin.math.hypot(it.first - first.first, it.second - first.second)
+                        }
+                        if (travelled >= medianRadius * 0.20f &&
+                            travelled > (bestPathByBall[path.id]?.points?.let { pts ->
+                                val p0 = pts.first()
+                                pts.maxOf { p ->
+                                    kotlin.math.hypot(p.first - p0.first, p.second - p0.second)
+                                }
+                            } ?: -1f)
+                        ) {
+                            bestPathByBall[path.id] = path
+                        }
+                    }
                 }
             }
 
+            // Guaranteed visible fallback: for every detected ball that did
+            // not move in a cue-shot simulation, simulate that ball toward
+            // its nearest pocket. This is an independent route estimate,
+            // not a claim that all balls move in one real shot.
+            for ((index, ball) in ballsSnapshot.withIndex()) {
+                val id = index + 1
+                if (bestPathByBall.containsKey(id)) continue
+
+                val nearestPocket = pockets.minByOrNull {
+                    kotlin.math.hypot(it.x - ball.x, it.y - ball.y)
+                } ?: continue
+                val dx = nearestPocket.x - ball.x
+                val dy = nearestPocket.y - ball.y
+                val length = kotlin.math.hypot(dx, dy)
+                if (length < 1f) continue
+
+                val independentBalls = ballsSnapshot.mapIndexed { ballIndex, other ->
+                    BallPhysicsSimulator.Ball(
+                        ballIndex + 1, other.x, other.y, other.radius
+                    )
+                }
+                val result = BallPhysicsSimulator.simulate(
+                    independentBalls, id,
+                    dx / length * 360f, dy / length * 360f,
+                    physicsTable, pockets, config
+                )
+                val path = result.paths.firstOrNull {
+                    it.id == id && it.points.size >= 2
+                }
+                if (path != null) bestPathByBall[id] = path
+            }
+
             cachedSimulatedPaths = bestPathByBall.values.sortedBy { it.id }
+            Log.d(TAG, "Prediction update: balls=${ballsSnapshot.size}, guides=${guides.size}, paths=${cachedSimulatedPaths.size}, cueValid=$cueIsValid")
             overlay?.postInvalidate()
         }
     }
