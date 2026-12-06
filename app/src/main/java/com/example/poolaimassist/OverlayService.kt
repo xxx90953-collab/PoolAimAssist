@@ -1152,7 +1152,6 @@ class OverlayService : Service() {
                 style = Paint.Style.FILL
                 typeface = android.graphics.Typeface.DEFAULT
             }
-            val rotated = data.imageWidth > data.imageHeight && width < height
             canvas.drawRoundRect(
                 18f, 34f, (width - 18f).toFloat(), 190f,
                 12f, 12f, diagnosticBg
