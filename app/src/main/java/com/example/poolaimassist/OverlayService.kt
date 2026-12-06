@@ -51,7 +51,7 @@ class OverlayService : Service() {
         private const val CHANNEL_ID = "pool_aim_assist"
         private const val NOTIFICATION_ID = 1001
         private const val SAMPLE_STEP = 3
-        private const val FRAME_INTERVAL = 140L
+        private const val FRAME_INTERVAL = 66L
     }
 
     private data class TableBounds(
