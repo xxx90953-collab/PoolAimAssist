@@ -74,7 +74,8 @@ class OverlayService : Service() {
         val balls: List<BallPoint>,
         val bounds: TableBounds?,
         val imageWidth: Int,
-        val imageHeight: Int
+        val imageHeight: Int,
+        val guide: TrajectoryCalculator.Guide?
     )
 
     private var projection: MediaProjection? = null
@@ -989,7 +990,22 @@ class OverlayService : Service() {
                 detectedBalls,
                 tableBounds,
                 actualImageWidth,
-                actualImageHeight
+                actualImageHeight,
+                if (tableBounds != null && lastBallX.isFinite() && lastBallY.isFinite()) {
+                    TrajectoryCalculator.calculate(
+                        lastBallX,
+                        lastBallY,
+                        detectedBalls.map {
+                            TrajectoryCalculator.Ball(it.x, it.y, it.radius)
+                        },
+                        TrajectoryCalculator.Table(
+                            tableBounds!!.left,
+                            tableBounds!!.top,
+                            tableBounds!!.right,
+                            tableBounds!!.bottom
+                        )
+                    )
+                } else null
             )
         }
 
@@ -1195,6 +1211,22 @@ class OverlayService : Service() {
                     max(y1, y2),
                     tablePaint
                 )
+            }
+
+            // Draw the best clear direct-shot guide when cue and target are detected.
+            data.guide?.let { guide ->
+                val cueStartX = drawX(guide.cueX, guide.cueY)
+                val cueStartY = drawY(guide.cueX, guide.cueY)
+                val ghostX = drawX(guide.ghostX, guide.ghostY)
+                val ghostY = drawY(guide.ghostX, guide.ghostY)
+                val targetX = drawX(guide.targetX, guide.targetY)
+                val targetY = drawY(guide.targetX, guide.targetY)
+                val pocketX = drawX(guide.pocketX, guide.pocketY)
+                val pocketY = drawY(guide.pocketX, guide.pocketY)
+
+                canvas.drawLine(cueStartX, cueStartY, ghostX, ghostY, guidePaint)
+                canvas.drawLine(targetX, targetY, pocketX, pocketY, ballPaint)
+                canvas.drawCircle(ghostX, ghostY, max(10f, guide.radius) * scaleX, guidePaint)
             }
 
             // Draw candidate object-ball detections; these are vision estimates,
