@@ -462,14 +462,14 @@ class OverlayService : Service() {
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
 
-            // The 8 Ball Pool table cloth and its blue inner cushions are
-            // cyan/blue. Restrict hue to that range instead of accepting every
-            // saturated colour on the screen (buttons, rails and UI were
-            // producing false rectangles in the previous build).
+            // The game table cloth can shift from cyan to blue depending
+            // on theme, lighting and capture colour conversion. Use a wider
+            // blue/cyan interval while retaining saturation/value thresholds;
+            // geometric contour checks below reject most unrelated UI regions.
             Core.inRange(
                 hsv,
-                Scalar(85.0, 70.0, 65.0),
-                Scalar(106.0, 255.0, 255.0),
+                Scalar(75.0, 45.0, 45.0),
+                Scalar(125.0, 255.0, 255.0),
                 mask
             )
 
