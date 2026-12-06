@@ -1153,51 +1153,7 @@ class OverlayService : Service() {
 
             canvas.save()
 
-            // Diagnostic status: distinguish a visible overlay from successful vision detection.
-            val diagnosticBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.BLACK
-                alpha = 220
-                style = Paint.Style.FILL
-            }
-            val diagnosticTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.YELLOW
-                textSize = 30f
-                style = Paint.Style.FILL
-                typeface = android.graphics.Typeface.create(
-                    android.graphics.Typeface.DEFAULT,
-                    android.graphics.Typeface.BOLD
-                )
-            }
-            val diagnosticStatus = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = 23f
-                style = Paint.Style.FILL
-                typeface = android.graphics.Typeface.DEFAULT
-            }
-            canvas.drawRoundRect(
-                18f, 34f, (width - 18f).toFloat(), 190f,
-                12f, 12f, diagnosticBg
-            )
-            canvas.drawText("OVERLAY ACTIVE", 32f, 66f, diagnosticTitle)
-            val tableStatus = if (data.bounds != null) "TABLE: FOUND" else "TABLE: NOT FOUND"
-            canvas.drawText(
-                "$tableStatus   BALLS: ${data.balls.size}",
-                32f, 98f, diagnosticStatus
-            )
-            canvas.drawText(
-                "IMAGE: ${data.imageWidth}x${data.imageHeight}  VIEW: ${width}x${height}",
-                32f, 130f, diagnosticStatus
-            )
-            canvas.drawText(
-                "ROTATED: $rotated",
-                32f, 162f, diagnosticStatus
-            )
-            data.bounds?.let { b ->
-                canvas.drawText(
-                    "BOX: ${b.left.toInt()},${b.top.toInt()} - ${b.right.toInt()},${b.bottom.toInt()}",
-                    32f, 184f, diagnosticStatus
-                )
-            }
+            // Diagnostic panel removed to keep the gameplay overlay clear.
 
             // Show the detected table area so detection can be checked visually.
             data.bounds?.let { bounds ->
