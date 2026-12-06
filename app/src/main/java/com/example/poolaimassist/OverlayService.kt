@@ -1153,11 +1153,15 @@ class OverlayService : Service() {
 
             // Show the detected table area so detection can be checked visually.
             data.bounds?.let { bounds ->
+                val x1 = drawX(bounds.left, bounds.top)
+                val y1 = drawY(bounds.left, bounds.top)
+                val x2 = drawX(bounds.right, bounds.bottom)
+                val y2 = drawY(bounds.right, bounds.bottom)
                 canvas.drawRect(
-                    drawX(bounds.left, bounds.top),
-                    drawY(bounds.left, bounds.top),
-                    drawX(bounds.right, bounds.bottom),
-                    drawY(bounds.right, bounds.bottom),
+                    min(x1, x2),
+                    min(y1, y2),
+                    max(x1, x2),
+                    max(y1, y2),
                     tablePaint
                 )
             }
