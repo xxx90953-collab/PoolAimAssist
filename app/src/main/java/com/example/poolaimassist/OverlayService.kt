@@ -445,12 +445,14 @@ class OverlayService : Service() {
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
 
-            // Do not sample only the screen centre: the cue ball or a UI panel
-            // may cover that point. Search for large saturated felt regions.
+            // The 8 Ball Pool table cloth and its blue inner cushions are
+            // cyan/blue. Restrict hue to that range instead of accepting every
+            // saturated colour on the screen (buttons, rails and UI were
+            // producing false rectangles in the previous build).
             Core.inRange(
                 hsv,
-                Scalar(0.0, 38.0, 28.0),
-                Scalar(180.0, 255.0, 250.0),
+                Scalar(85.0, 70.0, 65.0),
+                Scalar(106.0, 255.0, 255.0),
                 mask
             )
 
