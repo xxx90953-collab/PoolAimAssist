@@ -50,7 +50,7 @@ class OverlayService : Service() {
         private const val TAG = "PoolAimAssist"
         private const val CHANNEL_ID = "pool_aim_assist"
         private const val NOTIFICATION_ID = 1001
-        private const val SAMPLE_STEP = 3
+        private const val SAMPLE_STEP = 4
         private const val FRAME_INTERVAL = 66L
     }
 
@@ -119,6 +119,7 @@ class OverlayService : Service() {
     private var pendingBounds: TableBounds? = null
     private var pendingBoundsFrames = 0
     private var missedTableFrames = 0
+    private var ballDetectionFrameCounter = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -280,6 +281,9 @@ class OverlayService : Service() {
         tableBounds = bounds
 
         if (bounds != null) {
+            // Track the cue ball on every accepted frame. Keep this path
+            // lightweight so expensive multi-ball segmentation cannot hold
+            // the crosshair behind the captured screen.
             val point = findWhiteBallCandidate(image, bounds)
 
             if (point != null) {
@@ -290,14 +294,22 @@ class OverlayService : Service() {
                 lastBallY = Float.NaN
             }
 
-            detectedBalls = detectBalls(image, bounds)
+            // Request the cue-marker redraw before running the heavier
+            // object-ball detector.
+            overlay?.postInvalidate()
+
+            // Multi-ball segmentation is only needed periodically for
+            // trajectory updates; running it on every frame starves tracking.
+            ballDetectionFrameCounter++
+            if (ballDetectionFrameCounter % 4 == 0) {
+                detectedBalls = detectBalls(image, bounds)
+            }
         } else {
             lastBallX = Float.NaN
             lastBallY = Float.NaN
             detectedBalls = emptyList()
+            overlay?.postInvalidate()
         }
-
-        overlay?.postInvalidate()
     }
 
     private fun stabilizeBounds(
@@ -1114,6 +1126,7 @@ class OverlayService : Service() {
         pendingBounds = null
         pendingBoundsFrames = 0
         missedTableFrames = 0
+        ballDetectionFrameCounter = 0
 
         lastBallX = Float.NaN
         lastBallY = Float.NaN
