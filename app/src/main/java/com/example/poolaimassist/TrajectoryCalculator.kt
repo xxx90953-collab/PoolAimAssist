@@ -1,16 +1,16 @@
 package com.example.poolaimassist
 
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 import kotlin.math.min
-import kotlin.math.max
 
 /**
- * 2-D shot planner for screen-space billiards.
+ * Conservative screen-space pool shot planner.
  *
- * Produces direct and one-cushion bank candidates. Candidate ranking is a
- * deterministic heuristic, not a trained machine-learning model. Coordinates
- * and pocket positions must be calibrated to the actual table image.
+ * It intentionally returns only direct-pocket shots. Bank shots are disabled
+ * until the table rails and pocket mouths can be calibrated reliably from the
+ * captured game image. A missing guide is safer than a misleading random line.
  */
 internal object TrajectoryCalculator {
 
@@ -46,115 +46,124 @@ internal object TrajectoryCalculator {
         calculateAll(cueX, cueY, detected, table, 1).firstOrNull()
 
     /**
-     * Returns up to [limit] ranked candidates. Each target ball is tested
-     * against six pocket mouths, both directly and with a single cushion bank.
+     * Selects the most plausible direct shot to one of the six pockets.
+     * [limit] is retained for API compatibility; the overlay should request one.
      */
     fun calculateAll(
         cueX: Float,
         cueY: Float,
         detected: List<Ball>,
         table: Table,
-        limit: Int = 12
+        limit: Int = 1
     ): List<Guide> {
         if (!cueX.isFinite() || !cueY.isFinite() || limit <= 0) return emptyList()
+
         val width = table.right - table.left
         val height = table.bottom - table.top
-        if (width <= 0f || height <= 0f) return emptyList()
+        if (!width.isFinite() || !height.isFinite() ||
+            width <= 0f || height <= 0f
+        ) return emptyList()
 
         val balls = detected.filter {
-            it.x.isFinite() && it.y.isFinite() && it.radius.isFinite() && it.radius > 1f &&
-                it.x in table.left..table.right && it.y in table.top..table.bottom
+            it.x.isFinite() && it.y.isFinite() &&
+                it.radius.isFinite() && it.radius in 2f..min(width, height) * 0.08f &&
+                it.x in table.left..table.right &&
+                it.y in table.top..table.bottom
         }
         if (balls.isEmpty()) return emptyList()
 
         val cue = Point(cueX, cueY)
-        val radius = balls.map { it.radius }.sorted()[balls.size / 2]
-            .coerceIn(5f, min(width, height) * 0.04f)
-        val targets = balls.filter { distance(cue, Point(it.x, it.y)) > radius * 1.5f }
+        val medianRadius = balls.map { it.radius }.sorted()[balls.size / 2]
+            .coerceIn(4f, min(width, height) * 0.04f)
+
+        // Remove the white cue ball and any duplicate detection close to it.
+        val targets = balls.filter {
+            distance(cue, Point(it.x, it.y)) > medianRadius * 2.2f
+        }
         if (targets.isEmpty()) return emptyList()
 
-        val insetX = min(width * 0.5f, radius * 1.2f)
-        val insetY = min(height * 0.5f, radius * 1.2f)
-        val cx = (table.left + table.right) * 0.5f
+        // Approximate pocket centers just inside the playable cloth boundary.
+        val pocketInsetX = (medianRadius * 1.15f).coerceAtMost(width * 0.04f)
+        val pocketInsetY = (medianRadius * 1.15f).coerceAtMost(height * 0.04f)
+        val centerX = (table.left + table.right) * 0.5f
         val pockets = listOf(
-            Point(table.left + insetX, table.top + insetY),
-            Point(cx, table.top + insetY),
-            Point(table.right - insetX, table.top + insetY),
-            Point(table.left + insetX, table.bottom - insetY),
-            Point(cx, table.bottom - insetY),
-            Point(table.right - insetX, table.bottom - insetY)
+            Point(table.left + pocketInsetX, table.top + pocketInsetY),
+            Point(centerX, table.top + pocketInsetY),
+            Point(table.right - pocketInsetX, table.top + pocketInsetY),
+            Point(table.left + pocketInsetX, table.bottom - pocketInsetY),
+            Point(centerX, table.bottom - pocketInsetY),
+            Point(table.right - pocketInsetX, table.bottom - pocketInsetY)
         )
 
         val candidates = ArrayList<Guide>()
         for (targetBall in targets) {
             val target = Point(targetBall.x, targetBall.y)
             for (pocket in pockets) {
-                addCandidate(candidates, cue, target, pocket, null, balls, table, radius)
-                for (rail in 0..3) {
-                    val mirrored = mirror(pocket, table, rail)
-                    val bank = intersectionWithRail(target, mirrored, table, rail) ?: continue
-                    if (!insideRailSegment(bank, table, rail, radius)) continue
-                    addCandidate(candidates, cue, target, pocket, bank, balls, table, radius)
-                }
+                addDirectCandidate(
+                    candidates, cue, target, pocket,
+                    medianRadius, targetBall.radius, balls, table
+                )
             }
         }
 
-        return candidates
-            .sortedBy { it.score }
-            .distinctBy {
-                listOf(
-                    (it.targetX / (radius * 0.7f)).toInt(),
-                    (it.targetY / (radius * 0.7f)).toInt(),
-                    (it.pocketX / (radius * 1.5f)).toInt(),
-                    if (it.isBankShot) 1 else 0
-                )
-            }
-            .take(limit)
+        return candidates.sortedBy { it.score }.take(limit)
     }
 
-    private fun addCandidate(
+    private fun addDirectCandidate(
         out: MutableList<Guide>,
         cue: Point,
         target: Point,
         pocket: Point,
-        bank: Point?,
+        cueRadius: Float,
+        targetRadius: Float,
         balls: List<Ball>,
-        table: Table,
-        radius: Float
+        table: Table
     ) {
-        val aimPoint = bank ?: pocket
-        val objectLength = distance(target, aimPoint)
-        if (objectLength < radius * 2f) return
+        val objectLength = distance(target, pocket)
+        if (objectLength < cueRadius * 2.5f) return
 
-        val ux = (aimPoint.x - target.x) / objectLength
-        val uy = (aimPoint.y - target.y) / objectLength
-        val ghost = Point(target.x - ux * radius * 2f, target.y - uy * radius * 2f)
-        if (ghost.x < table.left + radius || ghost.x > table.right - radius ||
-            ghost.y < table.top + radius || ghost.y > table.bottom - radius) return
+        // The cue ball's center must contact the target one combined diameter
+        // behind it, opposite the target-to-pocket direction.
+        val ux = (pocket.x - target.x) / objectLength
+        val uy = (pocket.y - target.y) / objectLength
+        val contactDistance = cueRadius + targetRadius
+        val ghost = Point(
+            target.x - ux * contactDistance,
+            target.y - uy * contactDistance
+        )
+
+        if (ghost.x !in (table.left + cueRadius)..(table.right - cueRadius) ||
+            ghost.y !in (table.top + cueRadius)..(table.bottom - cueRadius)
+        ) return
 
         val cueLength = distance(cue, ghost)
-        if (cueLength < radius) return
+        if (cueLength < cueRadius * 0.65f) return
 
-        if (isBlocked(cue, ghost, balls, radius, target)) return
-        if (bank == null) {
-            if (isBlocked(target, pocket, balls, radius, target)) return
-        } else {
-            if (isBlocked(target, bank, balls, radius, target)) return
-            if (isBlocked(bank, pocket, balls, radius, target)) return
-        }
+        // A very thin cut is too sensitive to imperfect screen detection.
+        val approachAngle = atan2(ghost.y - cue.y, ghost.x - cue.x)
+        val objectAngle = atan2(pocket.y - target.y, pocket.x - target.x)
+        val cutAngle = abs(normalizeAngle(approachAngle - objectAngle))
+        if (cutAngle > MAX_CUT_ANGLE) return
 
-        val cueAngle = kotlin.math.atan2(ghost.y - cue.y, ghost.x - cue.x)
-        val objectAngle = kotlin.math.atan2(aimPoint.y - target.y, aimPoint.x - target.x)
-        val cutAngle = abs(normalizeAngle(cueAngle - objectAngle))
-        val travel = cueLength + distance(target, bank ?: pocket)
-        val bankPenalty = if (bank == null) 0f else radius * 2.2f
-        // Heuristic ranking: shorter paths, thinner cuts and bank complexity cost more.
-        val score = travel + cutAngle * radius * 5f + bankPenalty
+        // Reject paths that pass through another detected ball.
+        if (isBlocked(cue, ghost, balls, cueRadius, target, cue)) return
+        if (isBlocked(target, pocket, balls, targetRadius, target, cue)) return
+
+        // Favor a clear, reasonably straight shot. Penalize extreme cuts and
+        // very long travel so the selected line is stable between frames.
+        val totalTravel = cueLength + objectLength
+        val score = totalTravel +
+            cutAngle * cueRadius * CUT_ANGLE_WEIGHT +
+            if (cueLength < cueRadius * 2f) -cueRadius * 0.35f else 0f
+
         out.add(
             Guide(
-                cue.x, cue.y, target.x, target.y, ghost.x, ghost.y,
-                pocket.x, pocket.y, radius,
-                bank?.x, bank?.y, score
+                cue.x, cue.y,
+                target.x, target.y,
+                ghost.x, ghost.y,
+                pocket.x, pocket.y,
+                (cueRadius + targetRadius) * 0.5f,
+                score = score
             )
         )
     }
@@ -163,60 +172,37 @@ internal object TrajectoryCalculator {
         start: Point,
         end: Point,
         balls: List<Ball>,
-        radius: Float,
-        target: Point
-    ): Boolean = balls.any { ball ->
-        val p = Point(ball.x, ball.y)
-        distance(p, target) > radius * 1.5f &&
-            distance(p, start) > radius * 1.5f &&
-            distance(p, end) > radius * 1.5f &&
-            pointSegmentDistance(p, start, end) < radius * 1.9f
-    }
-
-    // rail: 0 top, 1 right, 2 bottom, 3 left
-    private fun mirror(p: Point, t: Table, rail: Int): Point = when (rail) {
-        0 -> Point(p.x, 2f * t.top - p.y)
-        1 -> Point(2f * t.right - p.x, p.y)
-        2 -> Point(p.x, 2f * t.bottom - p.y)
-        else -> Point(2f * t.left - p.x, p.y)
-    }
-
-    private fun intersectionWithRail(start: Point, end: Point, t: Table, rail: Int): Point? {
-        val dx = end.x - start.x
-        val dy = end.y - start.y
-        return when (rail) {
-            0, 2 -> {
-                if (abs(dy) < 0.0001f) null else {
-                    val y = if (rail == 0) t.top else t.bottom
-                    val k = (y - start.y) / dy
-                    if (k <= 0f || k >= 1f) null else Point(start.x + k * dx, y)
-                }
-            }
-            else -> {
-                if (abs(dx) < 0.0001f) null else {
-                    val x = if (rail == 1) t.right else t.left
-                    val k = (x - start.x) / dx
-                    if (k <= 0f || k >= 1f) null else Point(x, start.y + k * dy)
-                }
+        movingRadius: Float,
+        target: Point,
+        cue: Point
+    ): Boolean {
+        return balls.any { ball ->
+            val center = Point(ball.x, ball.y)
+            val isTarget = distance(center, target) < movingRadius * 1.1f
+            val isCue = distance(center, cue) < movingRadius * 1.1f
+            if (isTarget || isCue) {
+                false
+            } else {
+                val requiredClearance = (movingRadius + ball.radius) * 0.88f
+                pointSegmentDistance(center, start, end) < requiredClearance
             }
         }
     }
 
-    private fun insideRailSegment(p: Point, t: Table, rail: Int, r: Float): Boolean =
-        when (rail) {
-            0, 2 -> p.x >= t.left + r * 2f && p.x <= t.right - r * 2f
-            else -> p.y >= t.top + r * 2f && p.y <= t.bottom - r * 2f
-        }
-
-    private fun distance(a: Point, b: Point): Float = hypot(a.x - b.x, a.y - b.y)
+    private fun distance(a: Point, b: Point): Float =
+        hypot(a.x - b.x, a.y - b.y)
 
     private fun pointSegmentDistance(p: Point, a: Point, b: Point): Float {
         val dx = b.x - a.x
         val dy = b.y - a.y
         val lengthSquared = dx * dx + dy * dy
         if (lengthSquared <= 0.0001f) return distance(p, a)
-        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared).coerceIn(0f, 1f)
-        return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared)
+            .coerceIn(0f, 1f)
+        return hypot(
+            p.x - (a.x + t * dx),
+            p.y - (a.y + t * dy)
+        )
     }
 
     private fun normalizeAngle(angle: Float): Float {
@@ -227,4 +213,7 @@ internal object TrajectoryCalculator {
         while (value < -pi) value += twoPi
         return value
     }
+
+    private const val MAX_CUT_ANGLE = 1.30f // about 74.5 degrees
+    private const val CUT_ANGLE_WEIGHT = 4.5f
 }
