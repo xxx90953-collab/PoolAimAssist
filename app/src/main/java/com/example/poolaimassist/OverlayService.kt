@@ -1029,14 +1029,20 @@ class OverlayService : Service() {
             val table = TrajectoryCalculator.Table(
                 bounds.left, bounds.top, bounds.right, bounds.bottom
             )
-            val targets = ballsSnapshot.map {
+            val cueIsValid = cueX.isFinite() && cueY.isFinite()
+            // Exclude the separately tracked white cue ball from object targets.
+            // This prevents a second "target" line from starting at the cue itself.
+            val cueRadius = ballsSnapshot.map { it.radius }.sorted()
+                .let { if (it.isEmpty()) 0f else it[it.size / 2] }
+            val targets = ballsSnapshot.filter { ball ->
+                !cueIsValid || kotlin.math.hypot(ball.x - cueX, ball.y - cueY) >
+                    max(ball.radius, cueRadius) * 1.8f
+            }.map {
                 TrajectoryCalculator.Ball(it.x, it.y, it.radius)
             }
-            val cueIsValid = cueX.isFinite() && cueY.isFinite()
             val guides = if (cueIsValid) {
-                // Render only the highest-ranked valid shot. Drawing dozens of
-                // alternatives made the overlay look like random circles/lines.
-                TrajectoryCalculator.calculateAll(cueX, cueY, targets, table, 1)
+                // Show several best routes, with at most one route per target ball.
+                TrajectoryCalculator.calculateAll(cueX, cueY, targets, table, 6)
             } else {
                 emptyList()
             }
@@ -1284,12 +1290,21 @@ class OverlayService : Service() {
 
             // Table-boundary rectangle intentionally hidden.
 
-            // Draw only the best geometrically valid route.
-            data.guides.take(1).forEachIndexed { index, guide ->
-                val alpha = if (index == 0) 245 else (70 - index * 4).coerceAtLeast(22)
+            // Draw several distinct target routes. Each route gets its own
+            // stable color so alternatives remain visually distinguishable.
+            val routeColors = intArrayOf(
+                Color.CYAN, Color.YELLOW, Color.GREEN,
+                Color.MAGENTA, Color.rgb(255, 145, 0), Color.rgb(80, 180, 255)
+            )
+            data.guides.take(6).forEachIndexed { index, guide ->
+                val routeColor = routeColors[index % routeColors.size]
+                val alpha = if (index == 0) 245 else 205
+                cueAimPaint.color = routeColor
+                objectPathPaint.color = routeColor
+                bankMarkerPaint.color = routeColor
                 cueAimPaint.alpha = alpha
                 objectPathPaint.alpha = alpha
-                bankMarkerPaint.alpha = if (index == 0) 255 else alpha
+                bankMarkerPaint.alpha = alpha
                 val cueStartX = drawX(guide.cueX, guide.cueY)
                 val cueStartY = drawY(guide.cueX, guide.cueY)
                 val ghostX = drawX(guide.ghostX, guide.ghostY)
@@ -1326,6 +1341,9 @@ class OverlayService : Service() {
             cueAimPaint.alpha = 255
             objectPathPaint.alpha = 255
             bankMarkerPaint.alpha = 255
+            cueAimPaint.color = Color.WHITE
+            objectPathPaint.color = Color.CYAN
+            bankMarkerPaint.color = Color.MAGENTA
 
             // Do not draw raw candidate detections: uncertain vision candidates
             // must never appear as random circles on the table.
