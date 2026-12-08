@@ -710,8 +710,8 @@ class OverlayService : Service() {
             val expectedRadius = tableWidth / 48.0
             // A real game ball has a tightly constrained apparent size.
             // Wide limits admitted table texture and UI fragments as fake balls.
-            val minRadius = max(3.0, expectedRadius * 0.68)
-            val maxRadius = max(minRadius + 1.0, expectedRadius * 1.32)
+            val minRadius = max(2.5, expectedRadius * 0.48)
+            val maxRadius = max(minRadius + 1.0, expectedRadius * 1.75)
             val found = ArrayList<BallPoint>()
 
             for (contour in contours) {
@@ -722,7 +722,7 @@ class OverlayService : Service() {
                 val rectBox = Imgproc.boundingRect(contour)
                 if (rectBox.width <= 0 || rectBox.height <= 0) continue
                 val aspect = rectBox.width.toDouble() / rectBox.height.toDouble()
-                if (aspect !in 0.72..1.38) continue
+                if (aspect !in 0.58..1.65) continue
 
                 val curve = MatOfPoint2f(*contour.toArray())
                 val center = Point()
@@ -735,8 +735,8 @@ class OverlayService : Service() {
                     if (perimeter <= 0.0) continue
                     val circularity = 4.0 * Math.PI * area / (perimeter * perimeter)
                     val circleFill = area / (Math.PI * radius * radius)
-                    if (circularity < 0.66) continue
-                    if (circleFill !in 0.58..1.22) continue
+                    if (circularity < 0.42) continue
+                    if (circleFill !in 0.38..1.38) continue
 
                     val absoluteX = (left + center.x) / scale
                     val absoluteY = (top + center.y) / scale
@@ -768,7 +768,7 @@ class OverlayService : Service() {
             }
 
             // Keep the strongest geometrically valid candidates only.
-            return found.sortedByDescending { it.radius }.take(16)
+            return found.sortedByDescending { it.radius }.take(24)
         } catch (e: Exception) {
             Log.e(TAG, "Ball segmentation failed", e)
             return emptyList()
