@@ -1027,122 +1027,17 @@ class OverlayService : Service() {
             }
             val cueIsValid = cueX.isFinite() && cueY.isFinite()
             val guides = if (cueIsValid) {
-                TrajectoryCalculator.calculateAll(cueX, cueY, targets, table, 48)
+                // Render only the highest-ranked valid shot. Drawing dozens of
+                // alternatives made the overlay look like random circles/lines.
+                TrajectoryCalculator.calculateAll(cueX, cueY, targets, table, 1)
             } else {
                 emptyList()
             }
             cachedGuides = guides
 
-            val medianRadius = ballsSnapshot.map { it.radius }.sorted()
-                .let { it[it.size / 2] }
-                .coerceAtLeast(2f)
-
-            val simulationBalls = buildList {
-                if (cueIsValid) {
-                    add(BallPhysicsSimulator.Ball(0, cueX, cueY, medianRadius))
-                }
-                ballsSnapshot.forEachIndexed { index, ball ->
-                    add(BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius))
-                }
-            }
-            val physicsTable = BallPhysicsSimulator.Table(
-                bounds.left, bounds.top, bounds.right, bounds.bottom
-            )
-            val midX = (bounds.left + bounds.right) * 0.5f
-            val midY = (bounds.top + bounds.bottom) * 0.5f
-            val pocketRadius = medianRadius * 1.65f
-            val pockets = listOf(
-                BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
-                BallPhysicsSimulator.Pocket(midX, bounds.top, pocketRadius),
-                BallPhysicsSimulator.Pocket(bounds.right, bounds.top, pocketRadius),
-                BallPhysicsSimulator.Pocket(bounds.left, bounds.bottom, pocketRadius),
-                BallPhysicsSimulator.Pocket(midX, bounds.bottom, pocketRadius),
-                BallPhysicsSimulator.Pocket(bounds.right, bounds.bottom, pocketRadius)
-            )
-            val config = BallPhysicsSimulator.Config(
-                friction = 130f,
-                railRestitution = 0.82f,
-                ballRestitution = 0.96f,
-                stopSpeed = 8f,
-                stepSeconds = 1f / 90f,
-                maxSeconds = 6f
-            )
-
-            // First try the cue-ball shot planner. Keep the longest real
-            // object-ball movement produced by any candidate shot.
-            val bestPathByBall = HashMap<Int, BallPhysicsSimulator.BallPath>()
-            if (cueIsValid) {
-                for (target in ballsSnapshot) {
-                    val guide = guides
-                        .filter {
-                            kotlin.math.hypot(it.targetX - target.x, it.targetY - target.y) <
-                                medianRadius * 1.5f
-                        }
-                        .minByOrNull { it.score } ?: continue
-
-                    val dx = guide.ghostX - cueX
-                    val dy = guide.ghostY - cueY
-                    val length = kotlin.math.hypot(dx, dy)
-                    if (length < medianRadius * 1.5f) continue
-
-                    val result = BallPhysicsSimulator.simulate(
-                        simulationBalls, 0,
-                        dx / length * 520f, dy / length * 520f,
-                        physicsTable, pockets, config
-                    )
-                    for (path in result.paths) {
-                        if (path.id == 0 || path.points.size < 2) continue
-                        val first = path.points.first()
-                        val travelled = path.points.maxOf {
-                            kotlin.math.hypot(it.first - first.first, it.second - first.second)
-                        }
-                        if (travelled >= medianRadius * 0.20f &&
-                            travelled > (bestPathByBall[path.id]?.points?.let { pts ->
-                                val p0 = pts.first()
-                                pts.maxOf { p ->
-                                    kotlin.math.hypot(p.first - p0.first, p.second - p0.second)
-                                }
-                            } ?: -1f)
-                        ) {
-                            bestPathByBall[path.id] = path
-                        }
-                    }
-                }
-            }
-
-            // Guaranteed visible fallback: for every detected ball that did
-            // not move in a cue-shot simulation, simulate that ball toward
-            // its nearest pocket. This is an independent route estimate,
-            // not a claim that all balls move in one real shot.
-            for ((index, ball) in ballsSnapshot.withIndex()) {
-                val id = index + 1
-                if (bestPathByBall.containsKey(id)) continue
-
-                val nearestPocket = pockets.minByOrNull {
-                    kotlin.math.hypot(it.x - ball.x, it.y - ball.y)
-                } ?: continue
-                val dx = nearestPocket.x - ball.x
-                val dy = nearestPocket.y - ball.y
-                val length = kotlin.math.hypot(dx, dy)
-                if (length < 1f) continue
-
-                val independentBalls = ballsSnapshot.mapIndexed { ballIndex, other ->
-                    BallPhysicsSimulator.Ball(
-                        ballIndex + 1, other.x, other.y, other.radius
-                    )
-                }
-                val result = BallPhysicsSimulator.simulate(
-                    independentBalls, id,
-                    dx / length * 360f, dy / length * 360f,
-                    physicsTable, pockets, config
-                )
-                val path = result.paths.firstOrNull {
-                    it.id == id && it.points.size >= 2
-                }
-                if (path != null) bestPathByBall[id] = path
-            }
-
-            cachedSimulatedPaths = bestPathByBall.values.sortedBy { it.id }
+            // Do not draw independent per-ball simulations. Those paths
+            // were unrelated to the cue-ball shot and created arbitrary circles.
+            cachedSimulatedPaths = emptyList()
             Log.d(TAG, "Prediction update: balls=${ballsSnapshot.size}, guides=${guides.size}, paths=${cachedSimulatedPaths.size}, cueValid=$cueIsValid")
             overlay?.postInvalidate()
         }
@@ -1382,55 +1277,8 @@ class OverlayService : Service() {
 
             // Table-boundary rectangle intentionally hidden.
 
-            // Draw an independent, colour-coded prediction for every ball.
-            // Ball 0 is the cue ball; IDs 1..N map to detected object balls.
-            data.simulatedPaths.forEach { simulated ->
-                val ballColor = simulatedBallColors[
-                    simulated.id.coerceIn(0, simulatedBallColors.lastIndex)
-                ]
-                predictionPathPaint.color = ballColor
-                predictionPathPaint.alpha = if (simulated.id == 0) 245 else 220
-
-                if (simulated.points.size >= 2) {
-                    val path = android.graphics.Path()
-                    simulated.points.forEachIndexed { index, point ->
-                        val px = drawX(point.first, point.second)
-                        val py = drawY(point.first, point.second)
-                        if (index == 0) path.moveTo(px, py) else path.lineTo(px, py)
-                    }
-                    canvas.drawPath(path, predictionPathPaint)
-                }
-
-                // Mark the predicted resting point of every ball, including
-                // balls that do not move in this simulated shot.
-                if (!simulated.pocketed) {
-                    val stopX = drawX(simulated.stopX, simulated.stopY)
-                    val stopY = drawY(simulated.stopX, simulated.stopY)
-                    stopPointPaint.color = ballColor
-                    canvas.drawCircle(stopX, stopY, 9f * scaleX, stopPointPaint)
-                    canvas.drawCircle(stopX, stopY, 15f * scaleX, pocketMarkerPaint)
-                    if (simulated.id > 0) {
-                        stopLabelPaint.textSize = 18f * scaleX
-                        canvas.drawText(
-                            simulated.id.toString(), stopX,
-                            stopY - 20f * scaleX, stopLabelPaint
-                        )
-                    }
-                } else {
-                    // A small X indicates a ball predicted to enter a pocket.
-                    val px = drawX(simulated.stopX, simulated.stopY)
-                    val py = drawY(simulated.stopX, simulated.stopY)
-                    val arm = 10f * scaleX
-                    canvas.drawLine(px - arm, py - arm, px + arm, py + arm, predictionPathPaint)
-                    canvas.drawLine(px - arm, py + arm, px + arm, py - arm, predictionPathPaint)
-                }
-            }
-            predictionPathPaint.color = Color.YELLOW
-            predictionPathPaint.alpha = 205
-            stopPointPaint.color = Color.YELLOW
-
-            // Show several ranked options faintly; emphasize the best route.
-            data.guides.forEachIndexed { index, guide ->
+            // Draw only the best geometrically valid route.
+            data.guides.take(1).forEachIndexed { index, guide ->
                 val alpha = if (index == 0) 245 else (70 - index * 4).coerceAtLeast(22)
                 cueAimPaint.alpha = alpha
                 objectPathPaint.alpha = alpha
@@ -1472,17 +1320,8 @@ class OverlayService : Service() {
             objectPathPaint.alpha = 255
             bankMarkerPaint.alpha = 255
 
-            // Draw candidate object-ball detections; these are vision estimates,
-            // not yet AI classifications or verified trajectory targets.
-            for (ball in data.balls) {
-                detectedBallPaint.color = ball.color
-                canvas.drawCircle(
-                    drawX(ball.x, ball.y),
-                    drawY(ball.x, ball.y),
-                    max(12f, ball.radius + 8f) * scaleX,
-                    detectedBallPaint
-                )
-            }
+            // Do not draw raw candidate detections: uncertain vision candidates
+            // must never appear as random circles on the table.
 
             // Mark the detected cue ball.
             val ballX = data.ballX
