@@ -302,6 +302,9 @@ class OverlayService : Service() {
             } else {
                 lastBallX = Float.NaN
                 lastBallY = Float.NaN
+                // Never leave an old shot guide on screen after cue tracking is lost.
+                cachedGuides = emptyList()
+                cachedSimulatedPaths = emptyList()
             }
 
             // Request the cue-marker redraw before running the heavier
@@ -705,19 +708,21 @@ class OverlayService : Service() {
             val tableWidth = (right - left).toDouble()
             // On a pool table, a ball is roughly one-fortieth to one-sixtieth of table width.
             val expectedRadius = tableWidth / 48.0
-            val minRadius = max(3.0, expectedRadius * 0.48)
-            val maxRadius = max(minRadius + 1.0, expectedRadius * 1.75)
+            // A real game ball has a tightly constrained apparent size.
+            // Wide limits admitted table texture and UI fragments as fake balls.
+            val minRadius = max(3.0, expectedRadius * 0.68)
+            val maxRadius = max(minRadius + 1.0, expectedRadius * 1.32)
             val found = ArrayList<BallPoint>()
 
             for (contour in contours) {
                 val area = Imgproc.contourArea(contour)
-                if (area < Math.PI * minRadius * minRadius * 0.30) continue
-                if (area > Math.PI * maxRadius * maxRadius * 2.6) continue
+                if (area < Math.PI * minRadius * minRadius * 0.52) continue
+                if (area > Math.PI * maxRadius * maxRadius * 1.55) continue
 
                 val rectBox = Imgproc.boundingRect(contour)
                 if (rectBox.width <= 0 || rectBox.height <= 0) continue
                 val aspect = rectBox.width.toDouble() / rectBox.height.toDouble()
-                if (aspect !in 0.58..1.72) continue
+                if (aspect !in 0.72..1.38) continue
 
                 val curve = MatOfPoint2f(*contour.toArray())
                 val center = Point()
@@ -729,7 +734,9 @@ class OverlayService : Service() {
                     val perimeter = Imgproc.arcLength(curve, true)
                     if (perimeter <= 0.0) continue
                     val circularity = 4.0 * Math.PI * area / (perimeter * perimeter)
-                    if (circularity < 0.48) continue
+                    val circleFill = area / (Math.PI * radius * radius)
+                    if (circularity < 0.66) continue
+                    if (circleFill !in 0.58..1.22) continue
 
                     val absoluteX = (left + center.x) / scale
                     val absoluteY = (top + center.y) / scale
