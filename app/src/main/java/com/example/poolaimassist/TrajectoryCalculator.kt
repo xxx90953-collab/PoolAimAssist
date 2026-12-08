@@ -93,7 +93,13 @@ internal object TrajectoryCalculator {
                 )
             }
         }
-        return candidates.sortedBy { it.score }.take(limit)
+        // Keep the best pocket route for each distinct target ball. This avoids
+        // drawing six overlapping alternatives for one ball while allowing
+        // several independently detected balls to have visible guide lines.
+        val bestPerTarget = candidates
+            .sortedBy { it.score }
+            .distinctBy { "${it.targetX.toInt()}:${it.targetY.toInt()}" }
+        return bestPerTarget.take(limit)
     }
 
     private fun blocked(
