@@ -109,17 +109,50 @@ internal object BallPhysicsSimulator {
     }
 
     private fun collide(a: Body, b: Body, restitution: Float) {
-        val dx = b.x - a.x; val dy = b.y - a.y
-        val distance = hypot(dx, dy); val minimum = a.radius + b.radius
-        if (distance <= 0f || distance >= minimum) return
-        val nx = dx / distance; val ny = dy / distance
-        val overlap = minimum - distance
-        a.x -= nx * overlap * 0.5f; a.y -= ny * overlap * 0.5f
-        b.x += nx * overlap * 0.5f; b.y += ny * overlap * 0.5f
-        val relative = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
-        if (relative <= 0f) return
-        val impulse = (1f + restitution.coerceIn(0f, 1f)) * relative * 0.5f
-        a.vx -= impulse * nx; a.vy -= impulse * ny
-        b.vx += impulse * nx; b.vy += impulse * ny
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val distance = hypot(dx, dy)
+        val minimum = a.radius + b.radius
+        if (distance >= minimum) return
+
+        // A deterministic fallback normal handles the rare case where two
+        // detected centers are exactly identical instead of silently skipping.
+        val nx: Float
+        val ny: Float
+        if (distance > 0.0001f) {
+            nx = dx / distance
+            ny = dy / distance
+        } else {
+            val relativeSpeed = hypot(a.vx - b.vx, a.vy - b.vy)
+            if (relativeSpeed > 0.0001f) {
+                nx = (a.vx - b.vx) / relativeSpeed
+                ny = (a.vy - b.vy) / relativeSpeed
+            } else {
+                nx = if (a.id <= b.id) 1f else -1f
+                ny = 0f
+            }
+        }
+
+        // Separate overlapping circles before applying the impulse. A tiny
+        // slop avoids jitter from sub-pixel detector noise.
+        val penetration = (minimum - distance).coerceAtLeast(0f)
+        val correction = (penetration - 0.01f).coerceAtLeast(0f) * 0.5f
+        a.x -= nx * correction
+        a.y -= ny * correction
+        b.x += nx * correction
+        b.y += ny * correction
+
+        // Equal-mass impulse along the collision normal. Tangential velocity
+        // is unchanged, matching the component method in the supplied Python.
+        // Unlike simply swapping scaled normal speeds, this conserves linear
+        // momentum while restitution models the small energy loss.
+        val relativeNormal = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
+        if (relativeNormal <= 0f) return
+        val e = restitution.coerceIn(0f, 1f)
+        val impulse = (1f + e) * relativeNormal * 0.5f
+        a.vx -= impulse * nx
+        a.vy -= impulse * ny
+        b.vx += impulse * nx
+        b.vy += impulse * ny
     }
 }
