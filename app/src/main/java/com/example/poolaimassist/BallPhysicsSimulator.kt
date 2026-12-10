@@ -8,7 +8,7 @@ import kotlin.math.max
  * table-screen pixels and pixels/second. Spin and cloth anisotropy are omitted.
  */
 internal object BallPhysicsSimulator {
-    data class Ball(val id: Int, val x: Float, val y: Float, val radius: Float)
+    data class Ball(val id: Int, val x: Float, val y: Float, val radius: Float, val mass: Float = 1f)
     data class Table(val left: Float, val top: Float, val right: Float, val bottom: Float)
     data class Pocket(val x: Float, val y: Float, val captureRadius: Float)
     data class Config(
@@ -29,7 +29,7 @@ internal object BallPhysicsSimulator {
     data class Result(val paths: List<BallPath>, val simulatedSeconds: Float, val settled: Boolean)
 
     private data class Body(
-        val id: Int, var x: Float, var y: Float, val radius: Float,
+        val id: Int, var x: Float, var y: Float, val radius: Float, val mass: Float,
         var vx: Float, var vy: Float, var pocketed: Boolean = false,
         val points: MutableList<Pair<Float, Float>> = mutableListOf()
     )
@@ -45,9 +45,10 @@ internal object BallPhysicsSimulator {
         ) return Result(emptyList(), 0f, true)
 
         val bodies = balls.filter {
-            it.x.isFinite() && it.y.isFinite() && it.radius.isFinite() && it.radius > 0f
+            it.x.isFinite() && it.y.isFinite() && it.radius.isFinite() && it.radius > 0f &&
+                it.mass.isFinite() && it.mass > 0f
         }.distinctBy { it.id }.map {
-            Body(it.id, it.x, it.y, it.radius,
+            Body(it.id, it.x, it.y, it.radius, it.mass,
                 if (it.id == cueBallId) cueVelocityX else 0f,
                 if (it.id == cueBallId) cueVelocityY else 0f
             ).also { body -> body.points.add(body.x to body.y) }
@@ -142,17 +143,20 @@ internal object BallPhysicsSimulator {
         b.x += nx * correction
         b.y += ny * correction
 
-        // Equal-mass impulse along the collision normal. Tangential velocity
-        // is unchanged, matching the component method in the supplied Python.
-        // Unlike simply swapping scaled normal speeds, this conserves linear
-        // momentum while restitution models the small energy loss.
+        // Mass-aware normal impulse, matching the supplied engine's momentum
+        // equation. Tangential velocity is unchanged; equal-mass pool balls
+        // remain the default, while callers may supply other positive masses.
         val relativeNormal = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny
         if (relativeNormal <= 0f) return
         val e = restitution.coerceIn(0f, 1f)
-        val impulse = (1f + e) * relativeNormal * 0.5f
-        a.vx -= impulse * nx
-        a.vy -= impulse * ny
-        b.vx += impulse * nx
-        b.vy += impulse * ny
+        val inverseMassSum = (1f / a.mass) + (1f / b.mass)
+        if (!inverseMassSum.isFinite() || inverseMassSum <= 0f) return
+        val impulse = (1f + e) * relativeNormal / inverseMassSum
+        val impulseX = impulse * nx
+        val impulseY = impulse * ny
+        a.vx -= impulseX / a.mass
+        a.vy -= impulseY / a.mass
+        b.vx += impulseX / b.mass
+        b.vy += impulseY / b.mass
     }
 }
