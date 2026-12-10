@@ -217,7 +217,7 @@ internal object TrajectoryCalculator {
                 val points = ArrayList<Point>()
                 points.add(start)
                 for ((_, p) in ordered) {
-                    if (points.lastOrNull()?.let { distance(it, p) } ?: 100f > radius * 0.4f) {
+                    if ((points.lastOrNull()?.let { distance(it, p) } ?: 100f) > radius * 0.4f) {
                         points.add(p)
                     }
                 }
