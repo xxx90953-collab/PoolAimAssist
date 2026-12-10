@@ -76,7 +76,8 @@ class OverlayService : Service() {
         val imageWidth: Int,
         val imageHeight: Int,
         val guides: List<TrajectoryCalculator.Guide>,
-        val simulatedPaths: List<BallPhysicsSimulator.BallPath>
+        val simulatedPaths: List<BallPhysicsSimulator.BallPath>,
+        val status: String
     )
 
     private var projection: MediaProjection? = null
@@ -103,6 +104,9 @@ class OverlayService : Service() {
 
     @Volatile
     private var detectedBalls: List<BallPoint> = emptyList()
+
+    @Volatile
+    private var analysisStatus: String = "جاري بدء التحليل"
 
     @Volatile
     private var tableBounds: TableBounds? = null
@@ -291,6 +295,8 @@ class OverlayService : Service() {
         tableBounds = bounds
 
         if (bounds != null) {
+            analysisStatus = "تم العثور على الطاولة؛ أبحث عن الكرة البيضاء"
+
             // Track the cue ball on every accepted frame. Keep this path
             // lightweight so expensive multi-ball segmentation cannot hold
             // the crosshair behind the captured screen.
@@ -299,6 +305,7 @@ class OverlayService : Service() {
             if (point != null) {
                 lastBallX = point.first
                 lastBallY = point.second
+                analysisStatus = "تم تحديد الكرة البيضاء؛ أبحث عن الكرات الأخرى"
             } else {
                 lastBallX = Float.NaN
                 lastBallY = Float.NaN
@@ -316,9 +323,11 @@ class OverlayService : Service() {
             ballDetectionFrameCounter++
             if (ballDetectionFrameCounter % 4 == 0) {
                 detectedBalls = detectBalls(image, bounds)
+                Log.d(TAG, "Detection frame: cueValid=" + lastBallX.isFinite() + ", objectBalls=" + detectedBalls.size + ", image=" + image.width + "x" + image.height + ", table=" + bounds)
                 schedulePredictionUpdate(bounds)
             }
         } else {
+            analysisStatus = if (openCvReady) "لم أتعرف على حدود الطاولة" else "محرك الرؤية غير جاهز"
             lastBallX = Float.NaN
             lastBallY = Float.NaN
             detectedBalls = emptyList()
@@ -855,8 +864,8 @@ class OverlayService : Service() {
                 val darkest = min(r, min(g, b))
 
                 white[gy * gridWidth + gx] =
-                    darkest >= 185 &&
-                    brightest - darkest <= 65
+                    darkest >= 160 &&
+                    brightest - darkest <= 85
             }
         }
 
@@ -1020,6 +1029,10 @@ class OverlayService : Service() {
         handler.removeCallbacksAndMessages(null)
         handler.post {
             if (ballsSnapshot.isEmpty()) {
+                analysisStatus = if (cueX.isFinite() && cueY.isFinite())
+                    "تم تحديد البيضاء؛ لم أتعرف على الكرات الأخرى"
+                else
+                    "أبحث عن الكرة البيضاء"
                 cachedGuides = emptyList()
                 cachedSimulatedPaths = emptyList()
                 overlay?.postInvalidate()
@@ -1047,6 +1060,12 @@ class OverlayService : Service() {
                 emptyList()
             }
             cachedGuides = guides
+            analysisStatus = when {
+                !cueIsValid -> "لم يتم تثبيت موقع الكرة البيضاء"
+                targets.isEmpty() -> "لم أتعرف على كرات الهدف"
+                guides.isEmpty() -> "الكرتان مكتشفتان؛ لا يوجد مسار صالح"
+                else -> "تم حساب " + guides.size + " مسارات تصويب"
+            }
 
             // Do not draw independent per-ball simulations. Those paths
             // were unrelated to the cue-ball shot and created arbitrary circles.
@@ -1070,7 +1089,8 @@ class OverlayService : Service() {
                 actualImageWidth,
                 actualImageHeight,
                 cachedGuides,
-                cachedSimulatedPaths
+                cachedSimulatedPaths,
+                analysisStatus
             )
         }
 
@@ -1286,7 +1306,26 @@ class OverlayService : Service() {
 
             canvas.save()
 
-            // Diagnostic panel removed to keep the gameplay overlay clear.
+            // Compact diagnostic label: the overlay must never look completely blank.
+            val density = resources.displayMetrics.density
+            val statusBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(190, 12, 18, 28)
+                style = Paint.Style.FILL
+            }
+            val statusText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 15f * density
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+            }
+            val label = data.status
+            val labelWidth = statusText.measureText(label).coerceAtMost(width * 0.88f)
+            val left = 10f * density
+            val top = 12f * density
+            val right = (left + labelWidth + 24f * density).coerceAtMost(width - left)
+            val bottom = top + 34f * density
+            canvas.drawRoundRect(left, top, right, bottom, 10f, 10f, statusBg)
+            canvas.drawText(label, left + 12f * density,
+                top + 23f * density, statusText)
 
             // Table-boundary rectangle intentionally hidden.
 
