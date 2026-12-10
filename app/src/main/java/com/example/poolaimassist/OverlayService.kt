@@ -491,14 +491,14 @@ class OverlayService : Service() {
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
 
-            // The game table cloth can shift from cyan to blue depending
-            // on theme, lighting and capture colour conversion. Use a wider
-            // blue/cyan interval while retaining saturation/value thresholds;
-            // geometric contour checks below reject most unrelated UI regions.
+            // Do not assume the table cloth is blue. Different table themes
+            // and capture colour profiles can produce green, teal, red or
+            // other saturated cloth colours. Search all hues, then rely on
+            // the large rectangular contour geometry below to isolate the table.
             Core.inRange(
                 hsv,
-                Scalar(75.0, 45.0, 45.0),
-                Scalar(125.0, 255.0, 255.0),
+                Scalar(0.0, 38.0, 38.0),
+                Scalar(179.0, 255.0, 255.0),
                 mask
             )
 
