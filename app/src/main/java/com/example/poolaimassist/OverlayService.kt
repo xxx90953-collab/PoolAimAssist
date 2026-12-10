@@ -635,7 +635,11 @@ class OverlayService : Service() {
         val rgba = Mat(frameHeight, frameWidth, CvType.CV_8UC4)
         val rgb = Mat()
         val hsv = Mat()
+        val gray = Mat()
+        val blurred = Mat()
+        val circles = Mat()
         var roiHsv: Mat? = null
+        var grayRoi: Mat? = null
         val mask = Mat()
         val clean = Mat()
         val hierarchy = Mat()
@@ -648,6 +652,7 @@ class OverlayService : Service() {
             rgba.put(0, 0, packed)
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+            Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
 
             val left = (bounds.left * scale).toInt().coerceIn(0, frameWidth - 2)
             val top = (bounds.top * scale).toInt().coerceIn(0, frameHeight - 2)
@@ -657,21 +662,26 @@ class OverlayService : Service() {
             val hsvRoi = Mat(hsv, rect)
             roiHsv = hsvRoi
 
-            // Estimate the felt colour from several small patches around the table centre.
-            val centerX = hsvRoi.cols() / 2
-            val centerY = hsvRoi.rows() / 2
+            // Estimate felt colour from four interior patches instead of
+            // the exact table centre, where the opening rack or 8-ball may sit.
             val sampleH = ArrayList<Double>()
             val sampleS = ArrayList<Double>()
             val sampleV = ArrayList<Double>()
-            for (dy in -7..7 step 2) {
-                for (dx in -7..7 step 2) {
-                    val sx = (centerX + dx).coerceIn(0, hsvRoi.cols() - 1)
-                    val sy = (centerY + dy).coerceIn(0, hsvRoi.rows() - 1)
-                    val p = hsvRoi.get(sy, sx) ?: continue
-                    if (p.size >= 3) {
-                        sampleH.add(p[0])
-                        sampleS.add(p[1])
-                        sampleV.add(p[2])
+            for (fractionY in listOf(0.22, 0.78)) {
+                for (fractionX in listOf(0.22, 0.78)) {
+                    val centerX = (hsvRoi.cols() * fractionX).toInt()
+                    val centerY = (hsvRoi.rows() * fractionY).toInt()
+                    for (dy in -4..4 step 2) {
+                        for (dx in -4..4 step 2) {
+                            val sx = (centerX + dx).coerceIn(0, hsvRoi.cols() - 1)
+                            val sy = (centerY + dy).coerceIn(0, hsvRoi.rows() - 1)
+                            val p = hsvRoi.get(sy, sx) ?: continue
+                            if (p.size >= 3) {
+                                sampleH.add(p[0])
+                                sampleS.add(p[1])
+                                sampleV.add(p[2])
+                            }
+                        }
                     }
                 }
             }
@@ -687,22 +697,30 @@ class OverlayService : Service() {
             val clothV = medianValue(sampleV)
 
             // Segment pixels that differ from the felt: coloured balls, white areas and dark balls.
-            val maskBytes = ByteArray(hsvRoi.rows() * hsvRoi.cols())
-            for (y in 0 until hsvRoi.rows()) {
-                for (x in 0 until hsvRoi.cols()) {
-                    val p = roiHsv.get(y, x) ?: continue
-                    if (p.size < 3) continue
-                    val hueDeltaRaw = abs(p[0] - clothH)
-                    val hueDelta = min(hueDeltaRaw, 180.0 - hueDeltaRaw)
-                    val satDelta = abs(p[1] - clothS)
-                    val valueDelta = abs(p[2] - clothV)
+            // Read the HSV matrix in one JNI call. Calling Mat.get(y,x)
+            // for every pixel caused hundreds of thousands of JNI crossings
+            // per detection frame and could starve the capture thread.
+            val roiWidth = hsvRoi.cols()
+            val roiHeight = hsvRoi.rows()
+            val hsvBytes = ByteArray(roiWidth * roiHeight * 3)
+            hsvRoi.get(0, 0, hsvBytes)
+            val maskBytes = ByteArray(roiWidth * roiHeight)
+            for (pixelIndex in 0 until roiWidth * roiHeight) {
+                val offset = pixelIndex * 3
+                val hue = (hsvBytes[offset].toInt() and 0xFF).toDouble()
+                val saturation = (hsvBytes[offset + 1].toInt() and 0xFF).toDouble()
+                val value = (hsvBytes[offset + 2].toInt() and 0xFF).toDouble()
+                val hueDeltaRaw = abs(hue - clothH)
+                val hueDelta = min(hueDeltaRaw, 180.0 - hueDeltaRaw)
+                val satDelta = abs(saturation - clothS)
+                val valueDelta = abs(value - clothV)
 
-                    val vividBall = hueDelta > 9.0 && (satDelta > 22.0 || valueDelta > 28.0)
-                    val whiteBall = p[1] < 85.0 && p[2] > 178.0 && clothV < 220.0
-                    val darkBall = p[2] < 58.0 && clothV > 65.0
-                    if (vividBall || whiteBall || darkBall) {
-                        maskBytes[y * hsvRoi.cols() + x] = 0xFF.toByte()
-                    }
+                val vividBall = hueDelta > 9.0 &&
+                    (satDelta > 22.0 || valueDelta > 28.0)
+                val whiteBall = saturation < 85.0 && value > 178.0 && clothV < 220.0
+                val darkBall = value < 58.0 && clothV > 65.0
+                if (vividBall || whiteBall || darkBall) {
+                    maskBytes[pixelIndex] = 0xFF.toByte()
                 }
             }
             mask.put(0, 0, maskBytes)
@@ -714,9 +732,10 @@ class OverlayService : Service() {
                 Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE
             )
 
-            val tableWidth = (right - left).toDouble()
-            // On a pool table, a ball is roughly one-fortieth to one-sixtieth of table width.
-            val expectedRadius = tableWidth / 48.0
+            val tableShortSide = min(right - left, bottom - top).toDouble()
+            // Ball radius is about 1/45 of the short playing-surface dimension,
+            // regardless of whether the captured table is portrait or landscape.
+            val expectedRadius = tableShortSide / 45.0
             // A real game ball has a tightly constrained apparent size.
             // Wide limits admitted table texture and UI fragments as fake balls.
             val minRadius = max(2.5, expectedRadius * 0.48)
@@ -776,6 +795,58 @@ class OverlayService : Service() {
                 }
             }
 
+            // If colour segmentation fragments balls or misses stripes,
+            // use circular geometry as a fallback. Candidates still need a
+            // centre colour that differs from the felt to reject table marks.
+            if (found.size < 3 && grayRoi != null) {
+                Imgproc.GaussianBlur(grayRoi, blurred, Size(7.0, 7.0), 1.5)
+                val minCircleRadius = max(2, (expectedRadius * 0.52).toInt())
+                val maxCircleRadius = max(minCircleRadius + 1, (expectedRadius * 1.55).toInt())
+                Imgproc.HoughCircles(
+                    blurred, circles, Imgproc.HOUGH_GRADIENT,
+                    1.2, max(8.0, expectedRadius * 1.5),
+                    100.0, 24.0, minCircleRadius, maxCircleRadius
+                )
+                for (i in 0 until circles.cols()) {
+                    val circle = circles.get(0, i) ?: continue
+                    if (circle.size < 3) continue
+                    val cx = circle[0]
+                    val cy = circle[1]
+                    val radius = circle[2]
+                    val px = cx.toInt().coerceIn(0, roiHsv.cols() - 1)
+                    val py = cy.toInt().coerceIn(0, roiHsv.rows() - 1)
+                    val center = roiHsv.get(py, px) ?: continue
+                    if (center.size < 3) continue
+                    val hueDeltaRaw = abs(center[0] - clothH)
+                    val hueDelta = min(hueDeltaRaw, 180.0 - hueDeltaRaw)
+                    val differsFromFelt =
+                        (hueDelta > 8.0 && (abs(center[1] - clothS) > 18.0 ||
+                            abs(center[2] - clothV) > 22.0)) ||
+                        (center[1] < 85.0 && center[2] > 170.0) ||
+                        (center[2] < 65.0)
+                    if (!differsFromFelt) continue
+
+                    val absoluteX = (left + cx) / scale
+                    val absoluteY = (top + cy) / scale
+                    val absoluteRadius = radius / scale
+                    val duplicate = found.any {
+                        val dx = it.x - absoluteX.toFloat()
+                        val dy = it.y - absoluteY.toFloat()
+                        val minDistance = max(it.radius, absoluteRadius.toFloat()) * 1.25f
+                        dx * dx + dy * dy < minDistance * minDistance
+                    }
+                    if (duplicate) continue
+                    found.add(
+                        BallPoint(
+                            absoluteX.toFloat(),
+                            absoluteY.toFloat(),
+                            absoluteRadius.toFloat(),
+                            if (center[2] < 65.0) Color.BLACK else Color.CYAN
+                        )
+                    )
+                }
+            }
+
             // Keep the strongest geometrically valid candidates only.
             return found.sortedByDescending { it.radius }.take(24)
         } catch (e: Exception) {
@@ -783,9 +854,13 @@ class OverlayService : Service() {
             return emptyList()
         } finally {
             roiHsv?.release()
+            grayRoi?.release()
             rgba.release()
             rgb.release()
             hsv.release()
+            gray.release()
+            blurred.release()
+            circles.release()
             mask.release()
             clean.release()
             hierarchy.release()
@@ -869,8 +944,10 @@ class OverlayService : Service() {
             }
         }
 
+        // Use the short table dimension so ball size remains correct in
+        // both portrait and landscape captures.
         val expectedDiameter =
-            (tableWidth / 30f / SAMPLE_STEP)
+            (min(tableWidth, tableHeight) / (22.5f * SAMPLE_STEP))
                 .coerceAtLeast(3f)
 
         val expectedArea =
@@ -1039,7 +1116,7 @@ class OverlayService : Service() {
 
             Imgproc.GaussianBlur(grayRoi, blurred, Size(9.0, 9.0), 2.0)
 
-            val expectedRadius = (right - left) / 60.0
+            val expectedRadius = min(right - left, bottom - top) / 45.0
             val minRadius = max(2.0, expectedRadius * 0.52).toInt()
             val maxRadius = max(minRadius + 1, (expectedRadius * 1.55).toInt())
             Imgproc.HoughCircles(
