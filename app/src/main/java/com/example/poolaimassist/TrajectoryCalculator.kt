@@ -67,30 +67,47 @@ internal object TrajectoryCalculator {
         for (ball in targets) {
             val target = Point(ball.x, ball.y)
             for (pocket in pockets) {
-                val objectLength = distance(target, pocket)
-                if (objectLength < ballRadius) continue
-                val ux = (pocket.x - target.x) / objectLength
-                val uy = (pocket.y - target.y) / objectLength
-                val contact = ballRadius + ball.radius.coerceAtLeast(ballRadius * 0.65f)
-                val rawGhost = Point(target.x - ux * contact, target.y - uy * contact)
-                val ghost = Point(
-                    rawGhost.x.coerceIn(table.left + ballRadius, table.right - ballRadius),
-                    rawGhost.y.coerceIn(table.top + ballRadius, table.bottom - ballRadius)
+                addRouteCandidate(
+                    candidates, cue, target, pocket, ball, balls, ballRadius,
+                    table, bankPoint = null
                 )
-                val cueLength = distance(cue, ghost)
-                val approach = atan2(ghost.y - cue.y, ghost.x - cue.x)
-                val objectAngle = atan2(pocket.y - target.y, pocket.x - target.x)
-                val cut = abs(normalizeAngle(approach - objectAngle))
-                val cueBlock = blocked(cue, ghost, balls, ballRadius, target, cue)
-                val objectBlock = blocked(target, pocket, balls, ball.radius, target, cue)
-                val obstaclePenalty = (if (cueBlock) ballRadius * 7f else 0f) +
-                    (if (objectBlock) ballRadius * 7f else 0f)
-                val score = cueLength + objectLength + cut * ballRadius * 1.8f + obstaclePenalty
-                candidates.add(
-                    Guide(cue.x, cue.y, target.x, target.y, ghost.x, ghost.y,
-                        pocket.x, pocket.y, (ballRadius + ball.radius) * 0.5f,
-                        score = score)
+
+                // One-cushion bank candidates: mirror the pocket across each
+                // rail, intersect the target-to-mirrored-pocket ray with that
+                // rail, then validate both real path segments.
+                val rails = listOf(
+                    table.left + ball.radius to 0,
+                    table.right - ball.radius to 1,
+                    table.top + ball.radius to 2,
+                    table.bottom - ball.radius to 3
                 )
+                for ((rail, side) in rails) {
+                    val mirrored = when (side) {
+                        0 -> Point(2f * rail - pocket.x, pocket.y)
+                        1 -> Point(2f * rail - pocket.x, pocket.y)
+                        2 -> Point(pocket.x, 2f * rail - pocket.y)
+                        else -> Point(pocket.x, 2f * rail - pocket.y)
+                    }
+                    val dx = mirrored.x - target.x
+                    val dy = mirrored.y - target.y
+                    val t = when (side) {
+                        0, 1 -> if (abs(dx) < 0.0001f) Float.NaN else (rail - target.x) / dx
+                        else -> if (abs(dy) < 0.0001f) Float.NaN else (rail - target.y) / dy
+                    }
+                    if (!t.isFinite() || t <= 0f || t >= 1f) continue
+                    val hit = Point(target.x + dx * t, target.y + dy * t)
+                    val inside = when (side) {
+                        0, 1 -> hit.y > table.top + ball.radius * 2f &&
+                            hit.y < table.bottom - ball.radius * 2f
+                        else -> hit.x > table.left + ball.radius * 2f &&
+                            hit.x < table.right - ball.radius * 2f
+                    }
+                    if (!inside) continue
+                    addRouteCandidate(
+                        candidates, cue, target, pocket, ball, balls, ballRadius,
+                        table, bankPoint = hit
+                    )
+                }
             }
         }
         // Keep the best pocket route for each distinct target ball. This avoids
@@ -100,6 +117,57 @@ internal object TrajectoryCalculator {
             .sortedBy { it.score }
             .distinctBy { "${it.targetX.toInt()}:${it.targetY.toInt()}" }
         return bestPerTarget.take(limit)
+    }
+
+    private fun addRouteCandidate(
+        candidates: MutableList<Guide>,
+        cue: Point,
+        target: Point,
+        pocket: Point,
+        ball: Ball,
+        balls: List<Ball>,
+        ballRadius: Float,
+        table: Table,
+        bankPoint: Point?
+    ) {
+        val firstEnd = bankPoint ?: pocket
+        val objectLength = distance(target, firstEnd) +
+            (if (bankPoint != null) distance(bankPoint, pocket) else 0f)
+        if (objectLength < ballRadius) return
+
+        val ux = (firstEnd.x - target.x) / distance(target, firstEnd)
+        val uy = (firstEnd.y - target.y) / distance(target, firstEnd)
+        val contact = ballRadius + ball.radius.coerceAtLeast(ballRadius * 0.65f)
+        val rawGhost = Point(target.x - ux * contact, target.y - uy * contact)
+        val ghost = Point(
+            rawGhost.x.coerceIn(table.left + ballRadius, table.right - ballRadius),
+            rawGhost.y.coerceIn(table.top + ballRadius, table.bottom - ballRadius)
+        )
+        val cueLength = distance(cue, ghost)
+        val approach = atan2(ghost.y - cue.y, ghost.x - cue.x)
+        val objectAngle = atan2(firstEnd.y - target.y, firstEnd.x - target.x)
+        val cut = abs(normalizeAngle(approach - objectAngle))
+        val cueBlock = blocked(cue, ghost, balls, ballRadius, target, cue)
+        val firstObjectBlock = blocked(target, firstEnd, balls, ball.radius, target, cue)
+        val secondObjectBlock = bankPoint != null &&
+            blocked(bankPoint, pocket, balls, ball.radius, target, cue)
+        val obstaclePenalty =
+            (if (cueBlock) ballRadius * 7f else 0f) +
+            (if (firstObjectBlock) ballRadius * 7f else 0f) +
+            (if (secondObjectBlock) ballRadius * 7f else 0f)
+        // Bank routes carry a small preference penalty because cushion speed,
+        // spin and pocket jaws are not yet calibrated from live game footage.
+        val bankPenalty = if (bankPoint != null) ballRadius * 1.4f else 0f
+        val score = cueLength + objectLength + cut * ballRadius * 1.8f +
+            obstaclePenalty + bankPenalty
+
+        candidates.add(
+            Guide(
+                cue.x, cue.y, target.x, target.y, ghost.x, ghost.y,
+                pocket.x, pocket.y, (ballRadius + ball.radius) * 0.5f,
+                bankX = bankPoint?.x, bankY = bankPoint?.y, score = score
+            )
+        )
     }
 
     private fun blocked(
