@@ -978,7 +978,123 @@ class OverlayService : Service() {
             }
         }
 
-        return bestPoint
+        // The connected-component detector is fast, but screen effects can
+        // split the white cue ball into fragments. Use a circle-based fallback
+        // only when the primary detector found no plausible white component.
+        return bestPoint ?: findWhiteBallByHough(image, bounds)
+    }
+
+    private fun findWhiteBallByHough(
+        image: Image,
+        bounds: TableBounds
+    ): Pair<Float, Float>? {
+        if (!openCvReady) return null
+
+        val plane = image.planes[0]
+        val buffer = plane.buffer.duplicate()
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        val scale = min(1.0, 960.0 / max(image.width, image.height).toDouble())
+        val frameWidth = max(1, (image.width * scale).toInt())
+        val frameHeight = max(1, (image.height * scale).toInt())
+        val packed = ByteArray(frameWidth * frameHeight * 4)
+
+        for (y in 0 until frameHeight) {
+            val sourceY = y.toLong() * image.height / frameHeight
+            val rowOffset = sourceY.toInt() * rowStride
+            for (x in 0 until frameWidth) {
+                val sourceX = x.toLong() * image.width / frameWidth
+                val input = rowOffset + sourceX.toInt() * pixelStride
+                if (input < 0 || input + 3 >= buffer.limit()) continue
+                val output = (y * frameWidth + x) * 4
+                packed[output] = buffer.get(input)
+                packed[output + 1] = buffer.get(input + 1)
+                packed[output + 2] = buffer.get(input + 2)
+                packed[output + 3] = buffer.get(input + 3)
+            }
+        }
+
+        val rgba = Mat(frameHeight, frameWidth, CvType.CV_8UC4)
+        val rgb = Mat()
+        val gray = Mat()
+        val hsv = Mat()
+        val blurred = Mat()
+        val circles = Mat()
+        var grayRoi: Mat? = null
+        var hsvRoi: Mat? = null
+
+        try {
+            rgba.put(0, 0, packed)
+            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+            Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+
+            val left = (bounds.left * scale).toInt().coerceIn(0, frameWidth - 2)
+            val top = (bounds.top * scale).toInt().coerceIn(0, frameHeight - 2)
+            val right = (bounds.right * scale).toInt().coerceIn(left + 2, frameWidth)
+            val bottom = (bounds.bottom * scale).toInt().coerceIn(top + 2, frameHeight)
+            val rect = org.opencv.core.Rect(left, top, right - left, bottom - top)
+            grayRoi = Mat(gray, rect)
+            hsvRoi = Mat(hsv, rect)
+
+            Imgproc.GaussianBlur(grayRoi, blurred, Size(9.0, 9.0), 2.0)
+
+            val expectedRadius = (right - left) / 60.0
+            val minRadius = max(2.0, expectedRadius * 0.52).toInt()
+            val maxRadius = max(minRadius + 1, expectedRadius * 1.55).toInt()
+            Imgproc.HoughCircles(
+                blurred,
+                circles,
+                Imgproc.HOUGH_GRADIENT,
+                1.2,
+                max(8.0, expectedRadius * 1.45),
+                100.0,
+                22.0,
+                minRadius,
+                maxRadius
+            )
+
+            var bestScore = Double.NEGATIVE_INFINITY
+            var best: Pair<Float, Float>? = null
+            for (i in 0 until circles.cols()) {
+                val circle = circles.get(0, i) ?: continue
+                if (circle.size < 3) continue
+                val cx = circle[0]
+                val cy = circle[1]
+                val px = cx.toInt().coerceIn(0, hsvRoi.cols() - 1)
+                val py = cy.toInt().coerceIn(0, hsvRoi.rows() - 1)
+                val center = hsvRoi.get(py, px) ?: continue
+                if (center.size < 3) continue
+
+                // A cue-ball centre is bright and weakly saturated. Reject
+                // coloured balls and most table highlights before ranking.
+                val saturation = center[1]
+                val value = center[2]
+                if (saturation > 95.0 || value < 145.0) continue
+
+                val score = value - saturation * 0.65
+                if (score > bestScore) {
+                    bestScore = score
+                    best = Pair(
+                        ((left + cx) / scale).toFloat(),
+                        ((top + cy) / scale).toFloat()
+                    )
+                }
+            }
+            return best
+        } catch (e: Exception) {
+            Log.e(TAG, "Hough cue-ball fallback failed", e)
+            return null
+        } finally {
+            grayRoi?.release()
+            hsvRoi?.release()
+            rgba.release()
+            rgb.release()
+            gray.release()
+            hsv.release()
+            blurred.release()
+            circles.release()
+        }
     }
 
     private fun createNotification() {
@@ -1281,31 +1397,13 @@ class OverlayService : Service() {
 
             val data = getData()
 
-            if (data.imageWidth <= 0 ||
-                data.imageHeight <= 0 ||
-                width <= 0 ||
-                height <= 0
-            ) {
-                return
-            }
-
-            // MediaProjection can deliver a landscape Image buffer while the
-            // game and overlay are displayed in portrait. Rotate coordinates
-            // for drawing instead of stretching landscape bounds into portrait.
-            val rotated = data.imageWidth > data.imageHeight && width < height
-            val drawWidth = if (rotated) data.imageHeight else data.imageWidth
-            val drawHeight = if (rotated) data.imageWidth else data.imageHeight
-            val scaleX = width.toFloat() / drawWidth.toFloat()
-            val scaleY = height.toFloat() / drawHeight.toFloat()
-
-            fun drawX(x: Float, y: Float): Float =
-                (if (rotated) y else x) * scaleX
-
-            fun drawY(x: Float, y: Float): Float =
-                (if (rotated) data.imageWidth.toFloat() - x else y) * scaleY
+            if (width <= 0 || height <= 0) return
 
             canvas.save()
 
+            // Draw the service/analysis state even before the first captured
+            // frame arrives. Previously the 1x1 initial frame dimensions made
+            // onDraw return here, leaving the overlay completely invisible.
             // Compact diagnostic label: the overlay must never look completely blank.
             val density = resources.displayMetrics.density
             val statusBg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1326,6 +1424,29 @@ class OverlayService : Service() {
             canvas.drawRoundRect(left, top, right, bottom, 10f, 10f, statusBg)
             canvas.drawText(label, left + 12f * density,
                 top + 23f * density, statusText)
+
+            // Keep the diagnostic label visible even when MediaProjection
+            // has not delivered a usable frame yet; trajectory coordinates
+            // cannot be rendered until real image dimensions are available.
+            if (data.imageWidth <= 1 || data.imageHeight <= 1) {
+                canvas.restore()
+                return
+            }
+
+            // MediaProjection can deliver a landscape Image buffer while the
+            // game and overlay are displayed in portrait. Rotate coordinates
+            // for drawing instead of stretching landscape bounds into portrait.
+            val rotated = data.imageWidth > data.imageHeight && width < height
+            val drawWidth = if (rotated) data.imageHeight else data.imageWidth
+            val drawHeight = if (rotated) data.imageWidth else data.imageHeight
+            val scaleX = width.toFloat() / drawWidth.toFloat()
+            val scaleY = height.toFloat() / drawHeight.toFloat()
+
+            fun drawX(x: Float, y: Float): Float =
+                (if (rotated) y else x) * scaleX
+
+            fun drawY(x: Float, y: Float): Float =
+                (if (rotated) data.imageWidth.toFloat() - x else y) * scaleY
 
             // Table-boundary rectangle intentionally hidden.
 
