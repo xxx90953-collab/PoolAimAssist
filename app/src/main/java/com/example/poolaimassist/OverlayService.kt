@@ -900,8 +900,9 @@ class OverlayService : Service() {
             // Prefer candidates whose radius matches the expected physical
             // ball size; large table graphics and UI fragments are less likely
             // to displace genuine balls from the limited candidate list.
+            val expectedRadiusInImagePixels = (expectedRadius / scale).toFloat()
             val result = found
-                .sortedBy { abs(it.radius - expectedRadius.toFloat()) }
+                .sortedBy { abs(it.radius - expectedRadiusInImagePixels) }
                 .take(24)
             Log.d(TAG, "Object-ball detector: mergedCandidates=${result.size}, houghMerged=true, roi=${roiWidth}x${roiHeight}, expectedRadius=$expectedRadius")
             return result
