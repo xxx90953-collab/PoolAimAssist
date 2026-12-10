@@ -1304,23 +1304,70 @@ class OverlayService : Service() {
                 TrajectoryCalculator.Ball(it.x, it.y, it.radius)
             }
             val guides = if (cueIsValid) {
-                // Show several best routes, with at most one route per target ball.
-                TrajectoryCalculator.calculateAll(cueX, cueY, targets, table, 6)
+                // Plan up to six distinct object-ball routes, including multiple rails.
+                TrajectoryCalculator.calculateAll(
+                    cueX, cueY, targets, table, limit = 6, maxCushionRebounds = 3
+                )
             } else {
                 emptyList()
             }
             cachedGuides = guides
+
+            // Simulate the best clear route from the cue ball through all detected
+            // object balls. The initial speed is a visual-model assumption, not a
+            // measured cue power; zero spin is used until strike offset is calibrated.
+            val bestGuide = guides.firstOrNull()
+            val simulatedPaths = if (cueIsValid && bestGuide != null) {
+                val dx = bestGuide.ghostX - cueX
+                val dy = bestGuide.ghostY - cueY
+                val length = kotlin.math.hypot(dx, dy)
+                if (length > 0.001f) {
+                    val cueRadiusForSimulation = cueRadius.coerceAtLeast(3f)
+                    val simulationBalls = ArrayList<BallPhysicsSimulator.Ball>()
+                    simulationBalls.add(
+                        BallPhysicsSimulator.Ball(0, cueX, cueY, cueRadiusForSimulation)
+                    )
+                    ballsSnapshot.filter {
+                        kotlin.math.hypot(it.x - cueX, it.y - cueY) >
+                            max(it.radius, cueRadiusForSimulation) * 1.8f
+                    }.forEachIndexed { index, ball ->
+                        simulationBalls.add(
+                            BallPhysicsSimulator.Ball(index + 1, ball.x, ball.y, ball.radius)
+                        )
+                    }
+                    val radius = cueRadiusForSimulation
+                    val pocketRadius = radius * 2.2f
+                    val pockets = listOf(
+                        BallPhysicsSimulator.Pocket(bounds.left, bounds.top, pocketRadius),
+                        BallPhysicsSimulator.Pocket((bounds.left + bounds.right) * 0.5f, bounds.top, pocketRadius),
+                        BallPhysicsSimulator.Pocket(bounds.right, bounds.top, pocketRadius),
+                        BallPhysicsSimulator.Pocket(bounds.left, bounds.bottom, pocketRadius),
+                        BallPhysicsSimulator.Pocket((bounds.left + bounds.right) * 0.5f, bounds.bottom, pocketRadius),
+                        BallPhysicsSimulator.Pocket(bounds.right, bounds.bottom, pocketRadius)
+                    )
+                    BallPhysicsSimulator.simulate(
+                        balls = simulationBalls,
+                        cueBallId = 0,
+                        cueVelocityX = dx / length * 900f,
+                        cueVelocityY = dy / length * 900f,
+                        table = BallPhysicsSimulator.Table(
+                            bounds.left, bounds.top, bounds.right, bounds.bottom
+                        ),
+                        pockets = pockets,
+                        config = BallPhysicsSimulator.Config(),
+                        cueSpin = BallPhysicsSimulator.Spin()
+                    ).paths
+                } else emptyList()
+            } else emptyList()
+            cachedSimulatedPaths = simulatedPaths
+
             analysisStatus = when {
                 !cueIsValid -> "لم يتم تثبيت موقع الكرة البيضاء"
                 targets.isEmpty() -> "كشف " + ballsSnapshot.size + " كرة؛ لا توجد كرة هدف"
                 guides.isEmpty() -> "كشف " + targets.size + " كرة هدف؛ تعذر رسم المسار"
                 else -> "كشف " + targets.size + " كرة هدف؛ رسم " + guides.size + " خطوط"
             }
-
-            // Do not draw independent per-ball simulations. Those paths
-            // were unrelated to the cue-ball shot and created arbitrary circles.
-            cachedSimulatedPaths = emptyList()
-            Log.d(TAG, "Prediction update: balls=${ballsSnapshot.size}, guides=${guides.size}, paths=${cachedSimulatedPaths.size}, cueValid=$cueIsValid")
+            Log.d(TAG, "Prediction update: balls=${ballsSnapshot.size}, guides=${guides.size}, paths=${simulatedPaths.size}, cueValid=$cueIsValid")
             overlay?.postInvalidate()
         }
     }
