@@ -1041,7 +1041,7 @@ class OverlayService : Service() {
 
             val expectedRadius = (right - left) / 60.0
             val minRadius = max(2.0, expectedRadius * 0.52).toInt()
-            val maxRadius = max(minRadius + 1, expectedRadius * 1.55).toInt()
+            val maxRadius = max(minRadius + 1, (expectedRadius * 1.55).toInt())
             Imgproc.HoughCircles(
                 blurred,
                 circles,
