@@ -808,12 +808,16 @@ class OverlayService : Service() {
             // precisely in that situation.
             if (grayRoi != null) {
                 Imgproc.GaussianBlur(grayRoi, blurred, Size(7.0, 7.0), 1.5)
-                val minCircleRadius = max(2, (expectedRadius * 0.52).toInt())
-                val maxCircleRadius = max(minCircleRadius + 1, (expectedRadius * 1.55).toInt())
+                // At the downscaled 960px frame, pool balls can be only
+                // 7-13px in radius. A high Hough accumulator threshold (24)
+                // misses most of them; use a more permissive threshold and
+                // validate candidates against the table-felt samples below.
+                val minCircleRadius = max(2, (expectedRadius * 0.44).toInt())
+                val maxCircleRadius = max(minCircleRadius + 1, (expectedRadius * 1.85).toInt())
                 Imgproc.HoughCircles(
                     blurred, circles, Imgproc.HOUGH_GRADIENT,
-                    1.2, max(8.0, expectedRadius * 1.5),
-                    100.0, 24.0, minCircleRadius, maxCircleRadius
+                    1.2, max(6.0, expectedRadius * 1.65),
+                    90.0, 16.0, minCircleRadius, maxCircleRadius
                 )
                 for (i in 0 until circles.cols()) {
                     val circle = circles.get(0, i) ?: continue
@@ -828,10 +832,10 @@ class OverlayService : Service() {
                     val hueDeltaRaw = abs(center[0] - clothH)
                     val hueDelta = min(hueDeltaRaw, 180.0 - hueDeltaRaw)
                     val differsFromFelt =
-                        (hueDelta > 8.0 && (abs(center[1] - clothS) > 18.0 ||
-                            abs(center[2] - clothV) > 22.0)) ||
-                        (center[1] < 85.0 && center[2] > 170.0) ||
-                        (center[2] < 65.0)
+                        (hueDelta > 5.0 && (abs(center[1] - clothS) > 10.0 ||
+                            abs(center[2] - clothV) > 12.0)) ||
+                        (center[1] < 110.0 && center[2] > 135.0) ||
+                        (center[2] < 105.0)
                     if (!differsFromFelt) continue
 
                     val absoluteX = (left + cx) / scale
@@ -1539,6 +1543,14 @@ class OverlayService : Service() {
 
             // Draw several distinct target routes. Each route gets its own
             // stable color so alternatives remain visually distinguishable.
+            // Canvas widths are physical pixels, so scale strokes with
+            // display density. A 4px line was barely 1.3dp on high-density
+            // phones and looked like no line at all.
+            cueAimPaint.strokeWidth = 4.5f * density
+            objectPathPaint.strokeWidth = 5.0f * density
+            bankMarkerPaint.strokeWidth = 4.0f * density
+            pocketMarkerPaint.strokeWidth = 3.5f * density
+
             val routeColors = intArrayOf(
                 Color.CYAN, Color.YELLOW, Color.GREEN,
                 Color.MAGENTA, Color.rgb(255, 145, 0), Color.rgb(80, 180, 255)
