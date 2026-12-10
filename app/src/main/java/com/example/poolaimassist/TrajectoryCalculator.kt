@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.max
 
 /**
  * Screen-space shot planner. It uses exact ray/circle contact and an unfolded
