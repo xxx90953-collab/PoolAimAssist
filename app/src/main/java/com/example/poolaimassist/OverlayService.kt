@@ -1348,27 +1348,8 @@ class OverlayService : Service() {
             // Do not draw raw candidate detections: uncertain vision candidates
             // must never appear as random circles on the table.
 
-            // Mark the detected cue ball.
-            val ballX = data.ballX
-            val ballY = data.ballY
-
-            if (ballX.isFinite() && ballY.isFinite()) {
-                val cueX = drawX(ballX, ballY)
-                val cueY = drawY(ballX, ballY)
-                val cueRadius = 24f * scaleX
-                val cueCross = 34f * scaleX
-                canvas.drawCircle(cueX, cueY, cueRadius, ballPaint)
-                canvas.drawLine(
-                    cueX - cueCross, cueY,
-                    cueX + cueCross, cueY,
-                    ballPaint
-                )
-                canvas.drawLine(
-                    cueX, cueY - cueCross,
-                    cueX, cueY + cueCross,
-                    ballPaint
-                )
-            }
+            // Cue-ball marker intentionally hidden. The overlay shows
+            // calculated trajectory guides only, never a crosshair or circle.
 
             canvas.restore()
         }
