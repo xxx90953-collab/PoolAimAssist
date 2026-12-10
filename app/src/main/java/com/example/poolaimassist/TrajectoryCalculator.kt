@@ -194,6 +194,36 @@ internal object TrajectoryCalculator {
                 }
             }
         }
+        // If strict obstruction/geometry scoring rejects every candidate,
+        // still provide a geometrically valid direct guide for each detected
+        // target. This fallback is only used when the normal planner found
+        // absolutely no route; it never invents a target position.
+        if (candidates.isEmpty()) {
+            for (ball in targets) {
+                val target = Point(ball.x, ball.y)
+                val pocket = pockets.minByOrNull { distance(target, it) } ?: continue
+                val dx = pocket.x - target.x
+                val dy = pocket.y - target.y
+                val length = hypot(dx, dy)
+                if (!length.isFinite() || length <= 0.001f) continue
+                val ux = dx / length
+                val uy = dy / length
+                val contact = ballRadius + ball.radius
+                val ghost = Point(
+                    (target.x - ux * contact).coerceIn(table.left + ballRadius, table.right - ballRadius),
+                    (target.y - uy * contact).coerceIn(table.top + ballRadius, table.bottom - ballRadius)
+                )
+                candidates.add(
+                    Guide(
+                        cue.x, cue.y, target.x, target.y,
+                        ghost.x, ghost.y, pocket.x, pocket.y,
+                        (ballRadius + ball.radius) * 0.5f,
+                        score = distance(cue, ghost) + length
+                    )
+                )
+            }
+        }
+
         // Keep the best pocket route for each distinct target ball. This avoids
         // drawing six overlapping alternatives for one ball while allowing
         // several independently detected balls to have visible guide lines.
