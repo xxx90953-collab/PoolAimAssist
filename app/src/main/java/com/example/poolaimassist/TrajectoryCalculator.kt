@@ -13,6 +13,17 @@ import kotlin.math.min
 internal object TrajectoryCalculator {
     data class Ball(val x: Float, val y: Float, val radius: Float)
     data class Table(val left: Float, val top: Float, val right: Float, val bottom: Float)
+    data class AimPrediction(
+        val hitX: Float,
+        val hitY: Float,
+        val targetDirX: Float,
+        val targetDirY: Float,
+        val cueDeflectX: Float,
+        val cueDeflectY: Float,
+        val hitBall: Boolean,
+        val targetX: Float? = null,
+        val targetY: Float? = null
+    )
     data class Guide(
         val cueX: Float, val cueY: Float,
         val targetX: Float, val targetY: Float,
@@ -26,6 +37,79 @@ internal object TrajectoryCalculator {
         val isBankShot: Boolean get() = bankX != null && bankY != null
     }
     private data class Point(val x: Float, val y: Float)
+
+    /**
+     * Finds the first ball touched by the cue-ball center along a normalized
+     * ray. Uses an analytic ray/circle intersection rather than 2px stepping,
+     * so contact points remain stable at different screen resolutions.
+     */
+    fun predictShot(
+        cueX: Float,
+        cueY: Float,
+        cueRadius: Float,
+        dirX: Float,
+        dirY: Float,
+        balls: List<Ball>,
+        maxDistance: Float = 1500f
+    ): AimPrediction {
+        val directionLength = hypot(dirX, dirY)
+        if (!cueX.isFinite() || !cueY.isFinite() || !cueRadius.isFinite() ||
+            cueRadius <= 0f || !directionLength.isFinite() || directionLength <= 0.0001f ||
+            !maxDistance.isFinite() || maxDistance <= 0f
+        ) return AimPrediction(cueX, cueY, 0f, 0f, 0f, 0f, false)
+
+        val ux = dirX / directionLength
+        val uy = dirY / directionLength
+        var nearest = Float.POSITIVE_INFINITY
+        var hit: Ball? = null
+        for (target in balls) {
+            if (!target.x.isFinite() || !target.y.isFinite() ||
+                !target.radius.isFinite() || target.radius <= 0f
+            ) continue
+            val ox = cueX - target.x
+            val oy = cueY - target.y
+            val radius = cueRadius + target.radius
+            val b = 2f * (ox * ux + oy * uy)
+            val cc = ox * ox + oy * oy - radius * radius
+            val discriminant = b * b - 4f * cc
+            if (discriminant < 0f) continue
+            val root = kotlin.math.sqrt(discriminant)
+            val t1 = (-b - root) * 0.5f
+            val t2 = (-b + root) * 0.5f
+            val t = when {
+                t1 > 0.001f -> t1
+                t2 > 0.001f -> t2
+                else -> continue
+            }
+            if (t < nearest && t <= maxDistance) {
+                nearest = t
+                hit = target
+            }
+        }
+
+        if (hit == null) {
+            return AimPrediction(
+                cueX + ux * maxDistance, cueY + uy * maxDistance,
+                0f, 0f, 0f, 0f, false
+            )
+        }
+        val hitX = cueX + ux * nearest
+        val hitY = cueY + uy * nearest
+        val nxRaw = hit.x - hitX
+        val nyRaw = hit.y - hitY
+        val normalLength = hypot(nxRaw, nyRaw)
+        if (normalLength <= 0.0001f) {
+            return AimPrediction(hitX, hitY, 0f, 0f, 0f, 0f, true, hit.x, hit.y)
+        }
+        val nx = nxRaw / normalLength
+        val ny = nyRaw / normalLength
+        val dot = ux * nx + uy * ny
+        return AimPrediction(
+            hitX, hitY, nx, ny,
+            ux - dot * nx, uy - dot * ny,
+            true, hit.x, hit.y
+        )
+    }
 
     fun calculate(cueX: Float, cueY: Float, detected: List<Ball>, table: Table): Guide? =
         calculateAll(cueX, cueY, detected, table, 1).firstOrNull()
@@ -144,6 +228,16 @@ internal object TrajectoryCalculator {
             rawGhost.y.coerceIn(table.top + ballRadius, table.bottom - ballRadius)
         )
         val cueLength = distance(cue, ghost)
+        val cueDirX = if (cueLength > 0.0001f) (ghost.x - cue.x) / cueLength else 0f
+        val cueDirY = if (cueLength > 0.0001f) (ghost.y - cue.y) / cueLength else 0f
+        val prediction = predictShot(
+            cue.x, cue.y, ballRadius, cueDirX, cueDirY, balls,
+            (cueLength + ballRadius * 2f).coerceAtLeast(ballRadius)
+        )
+        val predictionMissPenalty = if (
+            !prediction.hitBall || prediction.targetX == null || prediction.targetY == null ||
+            distance(Point(prediction.targetX, prediction.targetY), target) > ball.radius * 0.75f
+        ) ballRadius * 5f else 0f
         val approach = atan2(ghost.y - cue.y, ghost.x - cue.x)
         val objectAngle = atan2(firstEnd.y - target.y, firstEnd.x - target.x)
         val cut = abs(normalizeAngle(approach - objectAngle))
@@ -159,7 +253,7 @@ internal object TrajectoryCalculator {
         // spin and pocket jaws are not yet calibrated from live game footage.
         val bankPenalty = if (bankPoint != null) ballRadius * 1.4f else 0f
         val score = cueLength + objectLength + cut * ballRadius * 1.8f +
-            obstaclePenalty + bankPenalty
+            obstaclePenalty + bankPenalty + predictionMissPenalty
 
         candidates.add(
             Guide(
