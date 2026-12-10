@@ -661,6 +661,10 @@ class OverlayService : Service() {
             val rect = org.opencv.core.Rect(left, top, right - left, bottom - top)
             val hsvRoi = Mat(hsv, rect)
             roiHsv = hsvRoi
+            // The circular fallback below depends on this grayscale ROI.
+            // It was declared but never assigned, which silently disabled
+            // Hough detection for object balls and left guides empty.
+            grayRoi = Mat(gray, rect)
 
             // Estimate felt colour from four interior patches instead of
             // the exact table centre, where the opening rack or 8-ball may sit.
@@ -848,7 +852,9 @@ class OverlayService : Service() {
             }
 
             // Keep the strongest geometrically valid candidates only.
-            return found.sortedByDescending { it.radius }.take(24)
+            val result = found.sortedByDescending { it.radius }.take(24)
+            Log.d(TAG, "Object-ball detector: candidates=${result.size}, houghFallback=${result.size < 3}, roi=${roiWidth}x${roiHeight}, expectedRadius=$expectedRadius")
+            return result
         } catch (e: Exception) {
             Log.e(TAG, "Ball segmentation failed", e)
             return emptyList()
