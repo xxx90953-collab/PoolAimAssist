@@ -1667,19 +1667,28 @@ class OverlayService : Service() {
 
                 // Cue-ball travel to the ghost-ball contact point.
                 canvas.drawLine(cueStartX, cueStartY, ghostX, ghostY, cueAimPaint)
-                // Object-ball route to the pocket, including a one-rail bank.
-                if (guide.bankX != null && guide.bankY != null) {
-                    val bankX = drawX(guide.bankX, guide.bankY)
-                    val bankY = drawY(guide.bankX, guide.bankY)
-                    canvas.drawLine(targetX, targetY, bankX, bankY, objectPathPaint)
-                    canvas.drawLine(bankX, bankY, pocketX, pocketY, objectPathPaint)
+                // Object-ball route through every calculated cushion contact.
+                val bankPoints = if (guide.bankPoints.isNotEmpty()) {
+                    guide.bankPoints
+                } else if (guide.bankX != null && guide.bankY != null) {
+                    listOf(guide.bankX to guide.bankY)
+                } else {
+                    emptyList()
+                }
+                var segmentStartX = targetX
+                var segmentStartY = targetY
+                bankPoints.forEach { bank ->
+                    val bankX = drawX(bank.first, bank.second)
+                    val bankY = drawY(bank.first, bank.second)
+                    canvas.drawLine(segmentStartX, segmentStartY, bankX, bankY, objectPathPaint)
                     if (index == 0) {
                         canvas.drawCircle(bankX, bankY,
-                            max(9f, guide.radius * 0.8f) * scaleX, bankMarkerPaint)
+                            max(8f, guide.radius * 0.72f) * scaleX, bankMarkerPaint)
                     }
-                } else {
-                    canvas.drawLine(targetX, targetY, pocketX, pocketY, objectPathPaint)
+                    segmentStartX = bankX
+                    segmentStartY = bankY
                 }
+                canvas.drawLine(segmentStartX, segmentStartY, pocketX, pocketY, objectPathPaint)
 
                 if (index == 0) {
                     // Ghost-ball contact ring and destination pocket marker.
@@ -1689,6 +1698,35 @@ class OverlayService : Service() {
                         max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }
             }
+            // Physics path for the cue ball from the best-ranked shot.
+            // This is a model prediction using assumed shot power and zero calibrated spin.
+            data.simulatedPaths.firstOrNull { it.id == 0 }?.let { cuePath ->
+                predictionPathPaint.strokeWidth = 3.5f * density
+                predictionPathPaint.pathEffect = android.graphics.DashPathEffect(
+                    floatArrayOf(10f * density, 7f * density), 0f
+                )
+                val points = cuePath.points
+                for (i in 0 until points.size - 1) {
+                    val a = points[i]
+                    val b = points[i + 1]
+                    canvas.drawLine(
+                        drawX(a.first, a.second), drawY(a.first, a.second),
+                        drawX(b.first, b.second), drawY(b.first, b.second),
+                        predictionPathPaint
+                    )
+                }
+                if (points.isNotEmpty() && !cuePath.pocketed) {
+                    val end = points.last()
+                    canvas.drawCircle(
+                        drawX(end.first, end.second),
+                        drawY(end.first, end.second),
+                        max(4f * density, 5f * density),
+                        stopPointPaint
+                    )
+                }
+            }
+            predictionPathPaint.pathEffect = null
+
             cueAimPaint.alpha = 255
             objectPathPaint.alpha = 255
             bankMarkerPaint.alpha = 255
