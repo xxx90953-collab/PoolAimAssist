@@ -1265,9 +1265,9 @@ class OverlayService : Service() {
             cachedGuides = guides
             analysisStatus = when {
                 !cueIsValid -> "لم يتم تثبيت موقع الكرة البيضاء"
-                targets.isEmpty() -> "لم أتعرف على كرات الهدف"
-                guides.isEmpty() -> "الكرتان مكتشفتان؛ لا يوجد مسار صالح"
-                else -> "تم حساب " + guides.size + " مسارات تصويب"
+                targets.isEmpty() -> "كشف " + ballsSnapshot.size + " كرة؛ لا توجد كرة هدف"
+                guides.isEmpty() -> "كشف " + targets.size + " كرة هدف؛ تعذر رسم المسار"
+                else -> "كشف " + targets.size + " كرة هدف؛ رسم " + guides.size + " خطوط"
             }
 
             // Do not draw independent per-ball simulations. Those paths
