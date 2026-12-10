@@ -133,6 +133,11 @@ class OverlayService : Service() {
     private var missedTableFrames = 0
     private var ballDetectionFrameCounter = 0
 
+    // Short temporal grace periods prevent one bad capture frame from
+    // deleting the cue position or every shot guide.
+    private var cueMissedFrames = 0
+    private var emptyBallDetectionFrames = 0
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(
@@ -303,34 +308,66 @@ class OverlayService : Service() {
             val point = findWhiteBallCandidate(image, bounds)
 
             if (point != null) {
-                lastBallX = point.first
-                lastBallY = point.second
-                analysisStatus = "تم تحديد الكرة البيضاء؛ أبحث عن الكرات الأخرى"
+                cueMissedFrames = 0
+                val oldX = lastBallX
+                val oldY = lastBallY
+                if (oldX.isFinite() && oldY.isFinite()) {
+                    val jump = kotlin.math.hypot(point.first - oldX, point.second - oldY)
+                    val ballScale = min(bounds.right - bounds.left, bounds.bottom - bounds.top) / 45f
+                    // Smooth small detector jitter, but accept a genuine reposition immediately.
+                    val weight = if (jump > ballScale * 2.5f) 1f else 0.68f
+                    lastBallX = oldX + (point.first - oldX) * weight
+                    lastBallY = oldY + (point.second - oldY) * weight
+                } else {
+                    lastBallX = point.first
+                    lastBallY = point.second
+                }
+                analysisStatus = "تم تثبيت الكرة البيضاء؛ أفحص الكرات الأخرى"
             } else {
-                lastBallX = Float.NaN
-                lastBallY = Float.NaN
-                // Never leave an old shot guide on screen after cue tracking is lost.
-                cachedGuides = emptyList()
-                cachedSimulatedPaths = emptyList()
+                cueMissedFrames++
+                if (cueMissedFrames <= 8 && lastBallX.isFinite() && lastBallY.isFinite()) {
+                    // Hold the last confirmed cue location for about half a second.
+                    // This avoids blanking all routes because of glare or one missed frame.
+                    analysisStatus = "أثبت موقع الكرة البيضاء..."
+                } else {
+                    lastBallX = Float.NaN
+                    lastBallY = Float.NaN
+                    cachedGuides = emptyList()
+                    cachedSimulatedPaths = emptyList()
+                    analysisStatus = "لم يتم تثبيت موقع الكرة البيضاء"
+                }
             }
 
-            // Request the cue-marker redraw before running the heavier
-            // object-ball detector.
             overlay?.postInvalidate()
 
-            // Multi-ball segmentation is only needed periodically for
-            // trajectory updates; running it on every frame starves tracking.
+            // Re-detect object balls periodically. Keep the last confirmed set
+            // briefly when a single segmentation pass returns no candidates.
             ballDetectionFrameCounter++
             if (ballDetectionFrameCounter % 4 == 0) {
-                detectedBalls = detectBalls(image, bounds)
-                Log.d(TAG, "Detection frame: cueValid=" + lastBallX.isFinite() + ", objectBalls=" + detectedBalls.size + ", image=" + image.width + "x" + image.height + ", table=" + bounds)
+                val newlyDetected = detectBalls(image, bounds)
+                if (newlyDetected.isNotEmpty()) {
+                    detectedBalls = newlyDetected
+                    emptyBallDetectionFrames = 0
+                } else {
+                    emptyBallDetectionFrames++
+                    if (emptyBallDetectionFrames >= 3) {
+                        detectedBalls = emptyList()
+                    }
+                }
+                Log.d(TAG, "Detection frame: cueValid=" + lastBallX.isFinite() +
+                    ", objectBalls=" + detectedBalls.size +
+                    ", emptyPasses=" + emptyBallDetectionFrames +
+                    ", image=" + image.width + "x" + image.height +
+                    ", table=" + bounds)
                 schedulePredictionUpdate(bounds)
             }
         } else {
             analysisStatus = if (openCvReady) "لم أتعرف على حدود الطاولة" else "محرك الرؤية غير جاهز"
             lastBallX = Float.NaN
             lastBallY = Float.NaN
+            cueMissedFrames = 0
             detectedBalls = emptyList()
+            emptyBallDetectionFrames = 0
             cachedGuides = emptyList()
             cachedSimulatedPaths = emptyList()
             overlay?.postInvalidate()
@@ -860,7 +897,12 @@ class OverlayService : Service() {
             }
 
             // Keep the strongest geometrically valid candidates only.
-            val result = found.sortedByDescending { it.radius }.take(24)
+            // Prefer candidates whose radius matches the expected physical
+            // ball size; large table graphics and UI fragments are less likely
+            // to displace genuine balls from the limited candidate list.
+            val result = found
+                .sortedBy { abs(it.radius - expectedRadius.toFloat()) }
+                .take(24)
             Log.d(TAG, "Object-ball detector: mergedCandidates=${result.size}, houghMerged=true, roi=${roiWidth}x${roiHeight}, expectedRadius=$expectedRadius")
             return result
         } catch (e: Exception) {
@@ -1361,6 +1403,8 @@ class OverlayService : Service() {
         pendingBoundsFrames = 0
         missedTableFrames = 0
         ballDetectionFrameCounter = 0
+        cueMissedFrames = 0
+        emptyBallDetectionFrames = 0
 
         lastBallX = Float.NaN
         lastBallY = Float.NaN
