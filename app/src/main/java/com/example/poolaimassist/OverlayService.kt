@@ -802,7 +802,11 @@ class OverlayService : Service() {
             // If colour segmentation fragments balls or misses stripes,
             // use circular geometry as a fallback. Candidates still need a
             // centre colour that differs from the felt to reject table marks.
-            if (found.size < 3 && grayRoi != null) {
+            // Always merge the circle detector with colour segmentation.
+            // Segmentation can return 3+ partial balls while still missing
+            // striped or low-contrast balls; the old <3 gate skipped Hough
+            // precisely in that situation.
+            if (grayRoi != null) {
                 Imgproc.GaussianBlur(grayRoi, blurred, Size(7.0, 7.0), 1.5)
                 val minCircleRadius = max(2, (expectedRadius * 0.52).toInt())
                 val maxCircleRadius = max(minCircleRadius + 1, (expectedRadius * 1.55).toInt())
@@ -853,7 +857,7 @@ class OverlayService : Service() {
 
             // Keep the strongest geometrically valid candidates only.
             val result = found.sortedByDescending { it.radius }.take(24)
-            Log.d(TAG, "Object-ball detector: candidates=${result.size}, houghFallback=${result.size < 3}, roi=${roiWidth}x${roiHeight}, expectedRadius=$expectedRadius")
+            Log.d(TAG, "Object-ball detector: mergedCandidates=${result.size}, houghMerged=true, roi=${roiWidth}x${roiHeight}, expectedRadius=$expectedRadius")
             return result
         } catch (e: Exception) {
             Log.e(TAG, "Ball segmentation failed", e)
