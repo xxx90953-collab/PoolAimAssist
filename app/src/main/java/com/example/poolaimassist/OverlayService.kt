@@ -870,8 +870,8 @@ class OverlayService : Service() {
                 val maxCircleRadius = max(minCircleRadius + 1, (expectedRadius * 1.85).toInt())
                 Imgproc.HoughCircles(
                     blurred, circles, Imgproc.HOUGH_GRADIENT,
-                    1.2, max(6.0, expectedRadius * 1.65),
-                    90.0, 16.0, minCircleRadius, maxCircleRadius
+                    1.15, max(5.0, expectedRadius * 1.30),
+                    72.0, 11.0, minCircleRadius, maxCircleRadius
                 )
                 for (i in 0 until circles.cols()) {
                     val circle = circles.get(0, i) ?: continue
@@ -885,11 +885,16 @@ class OverlayService : Service() {
                     if (center.size < 3) continue
                     val hueDeltaRaw = abs(center[0] - clothH)
                     val hueDelta = min(hueDeltaRaw, 180.0 - hueDeltaRaw)
+                    // Use a tolerant colour-distance test after Hough has
+                    // already constrained the candidate to a pool-ball-sized circle.
+                    // Striped balls can have a white/dark centre patch, so the
+                    // old thresholds rejected valid circles when their centre
+                    // happened to land on a stripe or a highlight.
                     val differsFromFelt =
-                        (hueDelta > 5.0 && (abs(center[1] - clothS) > 10.0 ||
-                            abs(center[2] - clothV) > 12.0)) ||
-                        (center[1] < 110.0 && center[2] > 135.0) ||
-                        (center[2] < 105.0)
+                        (hueDelta > 3.0 && (abs(center[1] - clothS) > 6.0 ||
+                            abs(center[2] - clothV) > 8.0)) ||
+                        (center[1] < 150.0 && center[2] > 118.0) ||
+                        (center[2] < 130.0)
                     if (!differsFromFelt) continue
 
                     val absoluteX = (left + cx) / scale
