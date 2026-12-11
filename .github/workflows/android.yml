@@ -25,7 +25,7 @@ jobs:
           gradle-version: 8.7
 
       - name: Build universal APK
-        run: gradle clean assembleDebug --no-daemon
+        run: gradle clean testDebugUnitTest assembleDebug --no-daemon
 
       - name: Verify APK integrity, signature and device ABIs
         shell: bash
