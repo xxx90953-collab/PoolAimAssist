@@ -344,6 +344,7 @@ class OverlayService : Service() {
             // briefly when a single segmentation pass returns no candidates.
             ballDetectionFrameCounter++
             if (ballDetectionFrameCounter % 4 == 0) {
+                val detectionStartedAt = SystemClock.elapsedRealtime()
                 val newlyDetected = detectBalls(image, bounds)
                 if (newlyDetected.isNotEmpty()) {
                     detectedBalls = newlyDetected
@@ -354,9 +355,25 @@ class OverlayService : Service() {
                         detectedBalls = emptyList()
                     }
                 }
+
+                // Publish the detector result immediately on the capture thread.
+                // Do not leave the user-facing label stuck at "checking balls"
+                // while the prediction thread is waiting or processing routes.
+                analysisStatus = when {
+                    !lastBallX.isFinite() -> "أبحث عن الكرة البيضاء"
+                    detectedBalls.isEmpty() ->
+                        "تم تحديد البيضاء؛ لم أتعرف على الكرات الأخرى"
+                    else ->
+                        "تم تحديد البيضاء؛ اكتشفت " + detectedBalls.size + " كرة"
+                }
+                overlay?.postInvalidate()
+
+                val detectionDuration = SystemClock.elapsedRealtime() - detectionStartedAt
                 Log.d(TAG, "Detection frame: cueValid=" + lastBallX.isFinite() +
+                    ", newCandidates=" + newlyDetected.size +
                     ", objectBalls=" + detectedBalls.size +
                     ", emptyPasses=" + emptyBallDetectionFrames +
+                    ", detectionMs=" + detectionDuration +
                     ", image=" + image.width + "x" + image.height +
                     ", table=" + bounds)
                 schedulePredictionUpdate(bounds)
@@ -1280,7 +1297,7 @@ class OverlayService : Service() {
         handler.post {
             if (ballsSnapshot.isEmpty()) {
                 analysisStatus = if (cueX.isFinite() && cueY.isFinite())
-                    "تم تحديد البيضاء؛ لم أتعرف على الكرات الأخرى"
+                    "تم تحديد البيضاء؛ لا توجد كرات هدف مكتشفة"
                 else
                     "أبحث عن الكرة البيضاء"
                 cachedGuides = emptyList()
