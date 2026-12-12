@@ -24,32 +24,51 @@ jobs:
         with:
           gradle-version: 8.7
 
-      - name: Build universal APK
+      - name: Run unit tests and build device-specific APKs
         run: gradle clean testDebugUnitTest assembleDebug --no-daemon
 
-      - name: Verify APK integrity, signature and device ABIs
+      - name: Verify APK integrity, signature and ABI
         shell: bash
         run: |
           set -euo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
-          unzip -t "$APK"
+          OUT="app/build/outputs/apk/debug"
+          ARM64="$OUT/app-arm64-v8a-debug.apk"
+          ARM32="$OUT/app-armeabi-v7a-debug.apk"
+          test -s "$ARM64"
+          test -s "$ARM32"
+
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
           test -n "$AAPT"
-          "$APKSIGNER" verify --verbose --print-certs "$APK"
-          BADGING="$("$AAPT" dump badging "$APK")"
-          printf '%s\\n' "$BADGING" | head -n 8
-          grep -q "package: name='com.example.poolaimassist'" <<< "$BADGING"
-          unzip -l "$APK" | grep -q 'lib/arm64-v8a/libopencv_java4.so'
-          unzip -l "$APK" | grep -q 'lib/armeabi-v7a/libopencv_java4.so'
-          sha256sum "$APK"
 
-      - name: Upload installable APK
+          for APK in "$ARM64" "$ARM32"; do
+            echo "Checking $APK"
+            unzip -t "$APK"
+            "$APKSIGNER" verify --verbose --print-certs "$APK"
+            BADGING="$("$AAPT" dump badging "$APK")"
+            grep -q "package: name='com.example.poolaimassist'" <<< "$BADGING"
+          done
+
+          unzip -l "$ARM64" | grep -q 'lib/arm64-v8a/libopencv_java4.so'
+          ! unzip -l "$ARM64" | grep -q 'lib/armeabi-v7a/libopencv_java4.so'
+          unzip -l "$ARM32" | grep -q 'lib/armeabi-v7a/libopencv_java4.so'
+          ! unzip -l "$ARM32" | grep -q 'lib/arm64-v8a/libopencv_java4.so'
+          sha256sum "$ARM64" "$ARM32"
+          ls -lh "$ARM64" "$ARM32"
+
+      - name: Upload ARM64 APK
         uses: actions/upload-artifact@v4
         with:
-          name: PoolAimAssist-APK-Universal
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: PoolAimAssist-Android-ARM64
+          path: app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload ARM32 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: PoolAimAssist-Android-ARM32
+          path: app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk
           if-no-files-found: error
           retention-days: 30
