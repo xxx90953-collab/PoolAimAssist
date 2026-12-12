@@ -5,6 +5,16 @@ plugins {
 
 android {
     namespace = "com.example.poolaimassist"
+
+    // Build smaller device-specific APKs instead of one oversized universal APK.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
+        }
+    }
     compileSdk = 35
 
     defaultConfig {
