@@ -144,8 +144,17 @@ internal object TrajectoryCalculator {
             }
         }
 
+        // Keep distinct pocket and cushion routes for the same object ball.
+        // Deduplicating by target alone silently discarded every bank-shot guide
+        // whenever a cheaper direct route to that ball was also available.
         return candidates.sortedBy { it.score }
-            .distinctBy { "${it.targetX.toInt()}:${it.targetY.toInt()}" }
+            .distinctBy { guide ->
+                val banks = guide.bankPoints.joinToString("|") { (x, y) ->
+                    "${x.toInt()},${y.toInt()}"
+                }
+                "${guide.targetX.toInt()}:${guide.targetY.toInt()}:" +
+                    "${guide.pocketX.toInt()}:${guide.pocketY.toInt()}:$banks"
+            }
             .take(limit)
     }
 
