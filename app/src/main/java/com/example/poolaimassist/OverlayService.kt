@@ -1809,6 +1809,26 @@ class OverlayService : Service() {
                     // Ghost-ball contact ring and destination pocket marker.
                     canvas.drawCircle(ghostX, ghostY,
                         max(11f, guide.radius * 1.05f) * scaleX, cueAimPaint)
+                    // 90-degree tangent reference and cut-angle readout.
+                    val tangentX = guide.tangentEndX
+                    val tangentY = guide.tangentEndY
+                    if (tangentX != null && tangentY != null) {
+                        canvas.drawLine(
+                            ghostX, ghostY,
+                            drawX(tangentX, tangentY), drawY(tangentX, tangentY),
+                            bankMarkerPaint
+                        )
+                    }
+                    if (guide.cutAngleDegrees.isFinite()) {
+                        statusText.textSize = 14f * density
+                        statusText.color = Color.WHITE
+                        canvas.drawText(
+                            String.format(java.util.Locale.US, "Cut: %.1f°", guide.cutAngleDegrees),
+                            ghostX + 12f * density,
+                            ghostY - 12f * density,
+                            statusText
+                        )
+                    }
                     canvas.drawCircle(pocketX, pocketY,
                         max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }

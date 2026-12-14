@@ -37,5 +37,7 @@ class TrajectoryCalculatorTest {
         )
         assertTrue("Planner should include a cushion route", guides.any { it.bankPoints.isNotEmpty() })
         assertTrue("Bank routes should have finite scores", guides.filter { it.bankPoints.isNotEmpty() }.all { it.score.isFinite() })
+        assertTrue("Every guide should include a finite cut angle", guides.all { it.cutAngleDegrees.isFinite() })
+        assertTrue("Tangent endpoint should be available", guides.all { it.tangentEndX != null && it.tangentEndY != null })
     }
 }

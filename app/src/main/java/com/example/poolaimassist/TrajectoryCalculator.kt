@@ -29,7 +29,10 @@ internal object TrajectoryCalculator {
         val bankX: Float? = null,
         val bankY: Float? = null,
         val score: Float = Float.POSITIVE_INFINITY,
-        val bankPoints: List<Pair<Float, Float>> = emptyList()
+        val bankPoints: List<Pair<Float, Float>> = emptyList(),
+        val cutAngleDegrees: Float = Float.NaN,
+        val tangentEndX: Float? = null,
+        val tangentEndY: Float? = null
     ) {
         val isBankShot: Boolean get() = bankPoints.isNotEmpty() || (bankX != null && bankY != null)
     }
@@ -303,6 +306,22 @@ internal object TrajectoryCalculator {
         val bankPenalty = route.rebounds * cueRadius * 0.9f
         val score = cueLength + objectLength + obstructionPenalty + cutPenalty + bankPenalty
         val bankPoints = route.points.drop(1).dropLast(1).map { it.x to it.y }
+        // Cut angle is the angle between cue travel and the object-ball route.
+        // The tangent guide is perpendicular to the object-ball direction,
+        // matching the 90-degree stun reference in the supplied trainer code.
+        val aimUx = cueDx / cueDirLength
+        val aimUy = cueDy / cueDirLength
+        val dot = (aimUx * ux + aimUy * uy).coerceIn(-1f, 1f)
+        val cutAngle = Math.toDegrees(kotlin.math.acos(dot).toDouble()).toFloat()
+        var tangentX = -uy
+        var tangentY = ux
+        if (tangentX * aimUx + tangentY * aimUy < 0f) {
+            tangentX = -tangentX
+            tangentY = -tangentY
+        }
+        val tangentLength = cueRadius * 7f
+        val tangentEndX = ghost.x + tangentX * tangentLength
+        val tangentEndY = ghost.y + tangentY * tangentLength
 
         candidates.add(
             Guide(
@@ -311,7 +330,10 @@ internal object TrajectoryCalculator {
                 bankX = bankPoints.firstOrNull()?.first,
                 bankY = bankPoints.firstOrNull()?.second,
                 score = score,
-                bankPoints = bankPoints
+                bankPoints = bankPoints,
+                cutAngleDegrees = cutAngle,
+                tangentEndX = tangentEndX,
+                tangentEndY = tangentEndY
             )
         )
     }
