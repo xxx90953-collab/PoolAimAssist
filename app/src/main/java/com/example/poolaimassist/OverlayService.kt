@@ -538,6 +538,9 @@ class OverlayService : Service() {
         val rgba = Mat(smallHeight, smallWidth, CvType.CV_8UC4)
         val rgb = Mat()
         val hsv = Mat()
+        val gray = Mat()
+        val edges = Mat()
+        val edgeClosed = Mat()
         val mask = Mat()
         val cleaned = Mat()
         val hierarchy = Mat()
@@ -547,6 +550,9 @@ class OverlayService : Service() {
         val openKernel = Imgproc.getStructuringElement(
             Imgproc.MORPH_ELLIPSE, Size(3.0, 3.0)
         )
+        val edgeKernel = Imgproc.getStructuringElement(
+            Imgproc.MORPH_RECT, Size(17.0, 17.0)
+        )
         val contours = ArrayList<MatOfPoint>()
 
         try {
@@ -554,23 +560,17 @@ class OverlayService : Service() {
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
 
-            // Do not assume the table cloth is blue. Different table themes
-            // and capture colour profiles can produce green, teal, red or
-            // other saturated cloth colours. Search all hues, then rely on
-            // the large rectangular contour geometry below to isolate the table.
+            // First pass is hue-independent and accepts muted cloth colours.
+            // Geometry, not a particular blue/green felt hue, chooses the table.
             Core.inRange(
                 hsv,
-                Scalar(0.0, 38.0, 38.0),
+                Scalar(0.0, 12.0, 30.0),
                 Scalar(179.0, 255.0, 255.0),
                 mask
             )
 
-            Imgproc.morphologyEx(
-                mask, cleaned, Imgproc.MORPH_CLOSE, closeKernel
-            )
-            Imgproc.morphologyEx(
-                cleaned, mask, Imgproc.MORPH_OPEN, openKernel
-            )
+            Imgproc.morphologyEx(mask, cleaned, Imgproc.MORPH_CLOSE, closeKernel)
+            Imgproc.morphologyEx(cleaned, mask, Imgproc.MORPH_OPEN, openKernel)
             Imgproc.findContours(
                 mask, contours, hierarchy,
                 Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE
@@ -579,60 +579,91 @@ class OverlayService : Service() {
             val screenArea = smallWidth.toDouble() * smallHeight.toDouble()
             val screenShort = min(smallWidth, smallHeight).toDouble()
             val screenLong = max(smallWidth, smallHeight).toDouble()
-            var bestScore = Double.NEGATIVE_INFINITY
-            var bestBounds: TableBounds? = null
 
-            for (contour in contours) {
+            fun scoreContour(contour: MatOfPoint, minimumRectangularity: Double): Pair<Double, TableBounds>? {
                 val contourArea = Imgproc.contourArea(contour)
-                if (contourArea < screenArea * 0.055) continue
-
+                if (contourArea < screenArea * 0.025) return null
                 val rect = Imgproc.boundingRect(contour)
-                if (rect.width <= 0 || rect.height <= 0) continue
+                if (rect.width <= 0 || rect.height <= 0) return null
 
                 val longSide = max(rect.width, rect.height).toDouble()
                 val shortSide = min(rect.width, rect.height).toDouble()
                 val ratio = longSide / shortSide
-                val areaFraction = rect.width.toDouble() *
-                    rect.height.toDouble() / screenArea
+                val areaFraction = rect.width.toDouble() * rect.height.toDouble() / screenArea
 
-                // Accept both landscape and portrait game layouts.
-                if (ratio !in 1.30..2.85) continue
-                if (areaFraction !in 0.09..0.86) continue
-                if (longSide < screenLong * 0.32) continue
-                if (shortSide < screenShort * 0.22) continue
+                if (ratio !in 1.30..2.85) return null
+                if (areaFraction !in 0.09..0.86) return null
+                if (longSide < screenLong * 0.32 || shortSide < screenShort * 0.22) return null
 
-                val rectangularity = (
-                    contourArea / (rect.width.toDouble() * rect.height.toDouble())
-                ).coerceIn(0.0, 1.0)
-                if (rectangularity < 0.32) continue
+                val rectangularity = (contourArea / (rect.width.toDouble() * rect.height.toDouble()))
+                    .coerceIn(0.0, 1.0)
+                if (rectangularity < minimumRectangularity) return null
 
                 val centerX = rect.x + rect.width / 2.0
                 val centerY = rect.y + rect.height / 2.0
-                if (centerX < smallWidth * 0.04 ||
-                    centerX > smallWidth * 0.96 ||
-                    centerY < smallHeight * 0.04 ||
-                    centerY > smallHeight * 0.96
-                ) continue
+                if (centerX < smallWidth * 0.06 || centerX > smallWidth * 0.94 ||
+                    centerY < smallHeight * 0.06 || centerY > smallHeight * 0.94
+                ) return null
 
-                val ratioScore = 1.0 -
-                    (abs(ratio - 2.0) / 2.0).coerceIn(0.0, 0.7)
-                val score = areaFraction * rectangularity * ratioScore
+                val ratioScore = 1.0 - (abs(ratio - 2.0) / 2.0).coerceIn(0.0, 0.7)
+                val centerOffsetX = abs(centerX - smallWidth * 0.5) / smallWidth
+                val centerOffsetY = abs(centerY - smallHeight * 0.5) / smallHeight
+                val centerScore = 1.0 - (centerOffsetX + centerOffsetY).coerceIn(0.0, 0.8)
+                val score = areaFraction * rectangularity * ratioScore * centerScore
 
-                if (score > bestScore) {
-                    bestScore = score
-                    val scaleX = width.toFloat() / smallWidth.toFloat()
-                    val scaleY = height.toFloat() / smallHeight.toFloat()
-                    bestBounds = TableBounds(
-                        (rect.x * scaleX).coerceAtLeast(0f),
-                        (rect.y * scaleY).coerceAtLeast(0f),
-                        ((rect.x + rect.width) * scaleX).coerceAtMost(width.toFloat()),
-                        ((rect.y + rect.height) * scaleY).coerceAtMost(height.toFloat())
-                    )
+                val scaleX = width.toFloat() / smallWidth.toFloat()
+                val scaleY = height.toFloat() / smallHeight.toFloat()
+                val bounds = TableBounds(
+                    (rect.x * scaleX).coerceAtLeast(0f),
+                    (rect.y * scaleY).coerceAtLeast(0f),
+                    ((rect.x + rect.width) * scaleX).coerceAtMost(width.toFloat()),
+                    ((rect.y + rect.height) * scaleY).coerceAtMost(height.toFloat())
+                )
+                return score to bounds
+            }
+
+            var bestScore = Double.NEGATIVE_INFINITY
+            var bestBounds: TableBounds? = null
+            for (contour in contours) {
+                val candidate = scoreContour(contour, 0.30) ?: continue
+                if (candidate.first > bestScore) {
+                    bestScore = candidate.first
+                    bestBounds = candidate.second
+                }
+            }
+
+            // Fallback for neutral/grey felt: detect the table's large closed
+            // rectangular edge in grayscale instead of relying on cloth saturation.
+            if (bestBounds == null) {
+                for (contour in contours) contour.release()
+                contours.clear()
+
+                Imgproc.cvtColor(rgb, gray, Imgproc.COLOR_RGB2GRAY)
+                Imgproc.GaussianBlur(gray, gray, Size(5.0, 5.0), 0.0)
+                Imgproc.Canny(gray, edges, 32.0, 96.0)
+                Imgproc.morphologyEx(
+                    edges, edgeClosed, Imgproc.MORPH_CLOSE, edgeKernel
+                )
+                Imgproc.findContours(
+                    edgeClosed, contours, hierarchy,
+                    Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE
+                )
+
+                bestScore = Double.NEGATIVE_INFINITY
+                for (contour in contours) {
+                    val candidate = scoreContour(contour, 0.12) ?: continue
+                    if (candidate.first > bestScore) {
+                        bestScore = candidate.first
+                        bestBounds = candidate.second
+                    }
+                }
+                if (bestBounds != null) {
+                    Log.d(TAG, "Table bounds found by grayscale-edge fallback: $bestBounds")
                 }
             }
 
             if (bestBounds == null) {
-                Log.d(TAG, "No saturated rectangular table region found")
+                Log.d(TAG, "No plausible table rectangle found by colour or edge detection")
             } else {
                 Log.d(TAG, "Table candidate found: $bestBounds")
             }
@@ -645,11 +676,15 @@ class OverlayService : Service() {
             rgba.release()
             rgb.release()
             hsv.release()
+            gray.release()
+            edges.release()
+            edgeClosed.release()
             mask.release()
             cleaned.release()
             hierarchy.release()
             closeKernel.release()
             openKernel.release()
+            edgeKernel.release()
             for (contour in contours) contour.release()
         }
     }
