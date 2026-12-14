@@ -1767,68 +1767,65 @@ class OverlayService : Service() {
                         max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }
             }
-            // Never leave the table without a visible aiming line.
-            // When a complete pocket route cannot be calculated, show a clearly
-            // differentiated provisional line from the confirmed cue ball to
-            // the nearest detected object-ball candidate (or table centre while
-            // object-ball detection is still empty). This is a visual fallback,
-            // NOT a claim that the displayed direction is a solved shot.
-            if (data.guides.isEmpty() && data.ballX.isFinite() && data.ballY.isFinite()) {
-                val table = data.bounds
-                if (table != null) {
-                    val cueViewX = drawX(data.ballX, data.ballY)
-                    val cueViewY = drawY(data.ballX, data.ballY)
-                    val nearest = data.balls
-                        .filter { ball ->
-                            kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY) >
-                                max(8f, ball.radius * 1.8f)
-                        }
-                        .minByOrNull { ball ->
-                            kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY)
-                        }
-                    val endX = nearest?.x ?: ((table.left + table.right) * 0.5f)
-                    val endY = nearest?.y ?: ((table.top + table.bottom) * 0.5f)
-                    val aimViewX = drawX(endX, endY)
-                    val aimViewY = drawY(endX, endY)
-                    fallbackAimPaint.strokeWidth = 6f * density
-                    canvas.drawLine(cueViewX, cueViewY, aimViewX, aimViewY, fallbackAimPaint)
-                    canvas.drawCircle(cueViewX, cueViewY, 7f * density, fallbackAimPaint)
-                    val hint = "خط إرشادي مؤقت"
-                    statusText.color = Color.rgb(255, 190, 90)
-                    canvas.drawText(hint, left + 12f * density,
-                        bottom + 22f * density, statusText)
-                    statusText.color = Color.WHITE
-                }
-            }
+            // Draw the simulated motion of every ball, not only the cue ball.
+            // Ball id 0 is the cue; ids 1..N are the detected object balls.
+            // These paths include post-collision motion and cushion rebounds.
+            val simulationColors = intArrayOf(
+                Color.WHITE, Color.CYAN, Color.MAGENTA, Color.rgb(255, 145, 0),
+                Color.rgb(80, 220, 110), Color.rgb(170, 120, 255),
+                Color.rgb(255, 90, 110), Color.rgb(80, 180, 255),
+                Color.rgb(230, 220, 70), Color.rgb(255, 120, 210)
+            )
+            data.simulatedPaths.forEach { ballPath ->
+                val points = ballPath.points
+                if (points.size < 2) return@forEach
+                predictionPathPaint.color =
+                    simulationColors[ballPath.id.mod(simulationColors.size)]
+                predictionPathPaint.strokeWidth =
+                    (if (ballPath.id == 0) 4.5f else 3.5f) * density
+                predictionPathPaint.alpha = if (ballPath.id == 0) 245 else 220
+                predictionPathPaint.pathEffect =
+                    if (ballPath.id == 0) android.graphics.DashPathEffect(
+                        floatArrayOf(10f * density, 7f * density), 0f
+                    ) else null
 
-            // Physics path for the cue ball from the best-ranked shot.
-            // This is a model prediction using assumed shot power and zero calibrated spin.
-            data.simulatedPaths.firstOrNull { it.id == 0 }?.let { cuePath ->
-                predictionPathPaint.strokeWidth = 3.5f * density
-                predictionPathPaint.pathEffect = android.graphics.DashPathEffect(
-                    floatArrayOf(10f * density, 7f * density), 0f
-                )
-                val points = cuePath.points
                 for (i in 0 until points.size - 1) {
                     val a = points[i]
                     val b = points[i + 1]
+                    // Ignore stationary duplicate samples so they do not
+                    // create misleading dots when a ball never gets hit.
+                    if (kotlin.math.hypot(b.first - a.first, b.second - a.second) < 0.75f) {
+                        continue
+                    }
                     canvas.drawLine(
                         drawX(a.first, a.second), drawY(a.first, a.second),
                         drawX(b.first, b.second), drawY(b.first, b.second),
                         predictionPathPaint
                     )
                 }
-                if (points.isNotEmpty() && !cuePath.pocketed) {
-                    val end = points.last()
-                    canvas.drawCircle(
-                        drawX(end.first, end.second),
-                        drawY(end.first, end.second),
-                        max(4f * density, 5f * density),
-                        stopPointPaint
+                if (points.size > 1) {
+                    val first = points.first()
+                    val last = points.last()
+                    val travelled = kotlin.math.hypot(
+                        last.first - first.first, last.second - first.second
                     )
+                    if (travelled >= 1.5f && !ballPath.pocketed) {
+                        stopPointPaint.color = predictionPathPaint.color
+                        canvas.drawCircle(
+                            drawX(last.first, last.second),
+                            drawY(last.first, last.second),
+                            4f * density,
+                            stopPointPaint
+                        )
+                    }
                 }
             }
             predictionPathPaint.pathEffect = null
+            predictionPathPaint.alpha = 220
+            predictionPathPaint.color = Color.YELLOW
+            stopPointPaint.color = Color.YELLOW
+
+
 
             cueAimPaint.alpha = 255
             objectPathPaint.alpha = 255
