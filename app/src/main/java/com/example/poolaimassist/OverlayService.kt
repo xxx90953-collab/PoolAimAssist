@@ -1767,6 +1767,33 @@ class OverlayService : Service() {
                         max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }
             }
+            // If the pocket planner cannot produce a complete route, still
+            // show a deterministic first-contact aiming line to the nearest
+            // detected object ball. This is a visible geometric guide, not a
+            // claim that a pocket route or collision simulation was calculated.
+            if (data.guides.isEmpty() && data.ballX.isFinite() && data.ballY.isFinite()) {
+                val nearestTarget = data.balls
+                    .asSequence()
+                    .filter { ball ->
+                        kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY) >
+                            max(8f, ball.radius * 1.8f)
+                    }
+                    .minByOrNull { ball ->
+                        kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY)
+                    }
+
+                if (nearestTarget != null) {
+                    fallbackAimPaint.strokeWidth = 6f * density
+                    canvas.drawLine(
+                        drawX(data.ballX, data.ballY),
+                        drawY(data.ballX, data.ballY),
+                        drawX(nearestTarget.x, nearestTarget.y),
+                        drawY(nearestTarget.x, nearestTarget.y),
+                        fallbackAimPaint
+                    )
+                }
+            }
+
             // Draw the simulated motion of every ball, not only the cue ball.
             // Ball id 0 is the cue; ids 1..N are the detected object balls.
             // These paths include post-collision motion and cushion rebounds.
