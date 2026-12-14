@@ -23,11 +23,12 @@ class BallPhysicsSimulatorTest {
                 maxSeconds = 1f
             )
         )
-
         val cuePath = result.paths.single()
         assertTrue(cuePath.points.size > 2)
-        assertTrue("Cue ball should advance in the direction of its velocity", cuePath.stopX > 180f)
+        assertTrue("Cue ball should advance", cuePath.stopX > 180f)
+    }
 
+    @Test
     fun cueCollisionTransfersMotionToObjectBall() {
         val result = BallPhysicsSimulator.simulate(
             balls = listOf(
@@ -48,12 +49,8 @@ class BallPhysicsSimulatorTest {
                 maxSeconds = 1f
             )
         )
-
         val objectPath = result.paths.single { it.id == 1 }
-        assertTrue(
-            "A head-on cue collision should move the object ball",
-            objectPath.stopX > 130f
-        )
+        assertTrue("A head-on collision should move the object ball", objectPath.stopX > 130f)
     }
 
     @Test
@@ -74,7 +71,6 @@ class BallPhysicsSimulatorTest {
                 maxSeconds = 1f
             )
         )
-
         assertTrue("Ball should be captured by the pocket", result.paths.single().pocketed)
     }
 }
