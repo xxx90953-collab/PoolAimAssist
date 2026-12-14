@@ -1700,9 +1700,55 @@ class OverlayService : Service() {
             fun drawY(x: Float, y: Float): Float =
                 (if (rotated) data.imageWidth.toFloat() - x else y) * scaleY
 
-            // Table-boundary rectangle intentionally hidden.
+            // Persistent long aiming rays: one for every detected object ball.
+            // Each ray starts at the cue ball, passes through that target's center,
+            // and continues to the inner table boundary. These are geometric guides,
+            // not simulated collision paths; they remain visible while balls are still.
+            val persistentRayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 5.5f * density
+                strokeCap = Paint.Cap.ROUND
+                alpha = 235
+            }
+            val table = data.bounds
+            if (table != null && data.ballX.isFinite() && data.ballY.isFinite()) {
+                val inset = max(2f, data.balls.firstOrNull()?.radius ?: 2f)
+                val leftBound = table.left + inset
+                val rightBound = table.right - inset
+                val topBound = table.top + inset
+                val bottomBound = table.bottom - inset
+                val rayColors = intArrayOf(
+                    Color.rgb(255, 145, 0), Color.CYAN, Color.YELLOW,
+                    Color.GREEN, Color.MAGENTA, Color.rgb(80, 180, 255),
+                    Color.rgb(255, 90, 110), Color.rgb(170, 120, 255)
+                )
+                data.balls.forEachIndexed { index, target ->
+                    val dx = target.x - data.ballX
+                    val dy = target.y - data.ballY
+                    val length = kotlin.math.hypot(dx, dy)
+                    if (length < max(8f, target.radius * 1.8f)) return@forEachIndexed
+                    val ux = dx / length
+                    val uy = dy / length
+                    var exitDistance = Float.POSITIVE_INFINITY
+                    if (ux > 0.0001f) exitDistance = min(exitDistance, (rightBound - data.ballX) / ux)
+                    if (ux < -0.0001f) exitDistance = min(exitDistance, (leftBound - data.ballX) / ux)
+                    if (uy > 0.0001f) exitDistance = min(exitDistance, (bottomBound - data.ballY) / uy)
+                    if (uy < -0.0001f) exitDistance = min(exitDistance, (topBound - data.ballY) / uy)
+                    if (exitDistance.isFinite() && exitDistance > 0f) {
+                        persistentRayPaint.color = rayColors[index % rayColors.size]
+                        canvas.drawLine(
+                            drawX(data.ballX, data.ballY),
+                            drawY(data.ballX, data.ballY),
+                            drawX(data.ballX + ux * exitDistance, data.ballY + uy * exitDistance),
+                            drawY(data.ballX + ux * exitDistance, data.ballY + uy * exitDistance),
+                            persistentRayPaint
+                        )
+                    }
+                }
+            }
 
             // Draw several distinct target routes. Each route gets its own
+            // stable color so alternatives remain visually distinguishable. Each route gets its own
             // stable color so alternatives remain visually distinguishable.
             // Canvas widths are physical pixels, so scale strokes with
             // display density. A 4px line was barely 1.3dp on high-density
