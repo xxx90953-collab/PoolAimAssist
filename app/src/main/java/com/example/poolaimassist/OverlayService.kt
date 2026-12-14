@@ -1581,6 +1581,18 @@ class OverlayService : Service() {
             pathEffect = null
         }
 
+        // Always-visible provisional guide. It is used only when the
+        // trajectory planner has no complete route; its colour distinguishes
+        // it from a physically calculated shot path.
+        private val fallbackAimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(255, 145, 0)
+            style = Paint.Style.STROKE
+            strokeWidth = 6f
+            strokeCap = Paint.Cap.ROUND
+            alpha = 245
+        }
+
+
         private val bankMarkerPaint = Paint(
             Paint.ANTI_ALIAS_FLAG
         ).apply {
@@ -1755,6 +1767,40 @@ class OverlayService : Service() {
                         max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }
             }
+            // Never leave the table without a visible aiming line.
+            // When a complete pocket route cannot be calculated, show a clearly
+            // differentiated provisional line from the confirmed cue ball to
+            // the nearest detected object-ball candidate (or table centre while
+            // object-ball detection is still empty). This is a visual fallback,
+            // NOT a claim that the displayed direction is a solved shot.
+            if (data.guides.isEmpty() && data.ballX.isFinite() && data.ballY.isFinite()) {
+                val table = data.bounds
+                if (table != null) {
+                    val cueViewX = drawX(data.ballX, data.ballY)
+                    val cueViewY = drawY(data.ballX, data.ballY)
+                    val nearest = data.balls
+                        .filter { ball ->
+                            kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY) >
+                                max(8f, ball.radius * 1.8f)
+                        }
+                        .minByOrNull { ball ->
+                            kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY)
+                        }
+                    val endX = nearest?.x ?: ((table.left + table.right) * 0.5f)
+                    val endY = nearest?.y ?: ((table.top + table.bottom) * 0.5f)
+                    val aimViewX = drawX(endX, endY)
+                    val aimViewY = drawY(endX, endY)
+                    fallbackAimPaint.strokeWidth = 6f * density
+                    canvas.drawLine(cueViewX, cueViewY, aimViewX, aimViewY, fallbackAimPaint)
+                    canvas.drawCircle(cueViewX, cueViewY, 7f * density, fallbackAimPaint)
+                    val hint = "خط إرشادي مؤقت"
+                    statusText.color = Color.rgb(255, 190, 90)
+                    canvas.drawText(hint, left + 12f * density,
+                        bottom + 22f * density, statusText)
+                    statusText.color = Color.WHITE
+                }
+            }
+
             // Physics path for the cue ball from the best-ranked shot.
             // This is a model prediction using assumed shot power and zero calibrated spin.
             data.simulatedPaths.firstOrNull { it.id == 0 }?.let { cuePath ->
