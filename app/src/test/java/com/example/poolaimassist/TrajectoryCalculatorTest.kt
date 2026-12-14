@@ -1,10 +1,8 @@
 package com.example.poolaimassist
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.hypot
 
 class TrajectoryCalculatorTest {
 
@@ -21,27 +19,13 @@ class TrajectoryCalculatorTest {
                 TrajectoryCalculator.Ball(60f, 0f, 10f)
             )
         )
-
         assertTrue(result.hitBall)
         assertEquals(10f, result.hitX, 0.01f)
         assertEquals(0f, result.hitY, 0.01f)
         assertEquals(30f, result.targetX!!, 0.01f)
-
-    fun plannerIncludesBankShotWhenReboundsAreAllowed() {
-        val guides = TrajectoryCalculator.calculateAll(
-            cueX = 50f,
-            cueY = 100f,
-            detected = listOf(TrajectoryCalculator.Ball(150f, 100f, 10f)),
-            table = TrajectoryCalculator.Table(0f, 0f, 300f, 200f),
-            limit = 100,
-            maxCushionRebounds = 2
-        )
-
-        assertTrue("Planner should include at least one cushion route", guides.any { it.bankPoints.isNotEmpty() })
-        assertTrue("Bank routes should have finite scores", guides.filter { it.bankPoints.isNotEmpty() }.all { it.score.isFinite() })
     }
 
-@Test
+    @Test
     fun plannerIncludesBankShotWhenReboundsAreAllowed() {
         val guides = TrajectoryCalculator.calculateAll(
             cueX = 50f,
@@ -51,7 +35,7 @@ class TrajectoryCalculatorTest {
             limit = 100,
             maxCushionRebounds = 2
         )
-        assertTrue("Planner should include at least one cushion route", guides.any { it.bankPoints.isNotEmpty() })
+        assertTrue("Planner should include a cushion route", guides.any { it.bankPoints.isNotEmpty() })
         assertTrue("Bank routes should have finite scores", guides.filter { it.bankPoints.isNotEmpty() }.all { it.score.isFinite() })
     }
 }
