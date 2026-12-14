@@ -5,24 +5,23 @@ plugins {
 
 android {
     namespace = "com.example.poolaimassist"
-
-    // Build smaller device-specific APKs instead of one oversized universal APK.
-    splits {
-        abi {
-            isEnable = true
-            reset()
-            include("arm64-v8a", "armeabi-v7a")
-            isUniversalApk = false
-        }
-    }
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.example.poolaimassist"
         minSdk = 24
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+    }
+
+    // Build one universal APK containing both supported ARM ABIs.
+    // This avoids asking the user to guess whether the phone needs
+    // arm64-v8a or armeabi-v7a.
+    splits {
+        abi {
+            isEnable = false
+        }
     }
 
     compileOptions {
