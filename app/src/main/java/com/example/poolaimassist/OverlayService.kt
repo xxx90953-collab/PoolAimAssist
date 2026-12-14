@@ -871,10 +871,7 @@ class OverlayService : Service() {
                     }
                     if (duplicate) continue
 
-                    val color = when {
-                        clothV > 0.0 && pValueAt(hsvRoi, center.x, center.y) < 65.0 -> Color.BLACK
-                        else -> Color.CYAN
-                    }
+                    val color = classifyBallColor(hsvRoi, center.x, center.y, radius)
                     found.add(
                         BallPoint(
                             absoluteX.toFloat(),
@@ -947,7 +944,7 @@ class OverlayService : Service() {
                             absoluteX.toFloat(),
                             absoluteY.toFloat(),
                             absoluteRadius.toFloat(),
-                            if (center[2] < 65.0) Color.BLACK else Color.CYAN
+                            classifyBallColor(roiHsv, cx, cy, radius)
                         )
                     )
                 }
@@ -980,6 +977,47 @@ class OverlayService : Service() {
             hierarchy.release()
             kernel.release()
             for (contour in contours) contour.release()
+        }
+    }
+
+    private fun classifyBallColor(hsv: Mat, centerX: Double, centerY: Double, radius: Double): Int {
+        val sampleHues = ArrayList<Float>(24)
+        var neutral = 0
+        var dark = 0
+        var sampled = 0
+        val step = max(1, (radius / 5.0).toInt())
+        val sampleRadius = radius * 0.58
+        var y = -sampleRadius.toInt()
+        while (y <= sampleRadius.toInt()) {
+            var x = -sampleRadius.toInt()
+            while (x <= sampleRadius.toInt()) {
+                if (x * x + y * y <= sampleRadius * sampleRadius) {
+                    val px = (centerX + x).toInt().coerceIn(0, hsv.cols() - 1)
+                    val py = (centerY + y).toInt().coerceIn(0, hsv.rows() - 1)
+                    val pixel = hsv.get(py, px)
+                    if (pixel != null && pixel.size >= 3) {
+                        sampled++
+                        val saturation = pixel[1]
+                        val value = pixel[2]
+                        if (value < 48.0) dark++
+                        else if (saturation < 72.0) neutral++
+                        else sampleHues.add(pixel[0].toFloat())
+                    }
+                }
+                x += step
+            }
+            y += step
+        }
+        val neutralRatio = if (sampled == 0) 0f else neutral.toFloat() / sampled
+        val darkRatio = if (sampled == 0) 0f else dark.toFloat() / sampled
+        val type = BallVisionClassifier.classify(sampleHues, neutralRatio, darkRatio)
+        val hue = BallVisionClassifier.averageHue(sampleHues)
+        return when (type) {
+            BallVisionClassifier.BallType.CUE -> Color.WHITE
+            BallVisionClassifier.BallType.EIGHT -> Color.BLACK
+            BallVisionClassifier.BallType.STRIPED -> Color.HSVToColor(floatArrayOf(hue * 2f, 220f, 255f))
+            BallVisionClassifier.BallType.SOLID -> Color.HSVToColor(floatArrayOf(hue * 2f, 255f, 230f))
+            BallVisionClassifier.BallType.UNKNOWN -> Color.CYAN
         }
     }
 
@@ -1833,33 +1871,9 @@ class OverlayService : Service() {
                         max(10f, guide.radius * 0.9f) * scaleX, pocketMarkerPaint)
                 }
             }
-            // If the pocket planner cannot produce a complete route, still
-            // show a deterministic first-contact aiming line to the nearest
-            // detected object ball. This is a visible geometric guide, not a
-            // claim that a pocket route or collision simulation was calculated.
-            if (data.guides.isEmpty() && data.ballX.isFinite() && data.ballY.isFinite()) {
-                val nearestTarget = data.balls
-                    .asSequence()
-                    .filter { ball ->
-                        kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY) >
-                            max(8f, ball.radius * 1.8f)
-                    }
-                    .minByOrNull { ball ->
-                        kotlin.math.hypot(ball.x - data.ballX, ball.y - data.ballY)
-                    }
-
-                if (nearestTarget != null) {
-                    fallbackAimPaint.strokeWidth = 6f * density
-                    canvas.drawLine(
-                        drawX(data.ballX, data.ballY),
-                        drawY(data.ballX, data.ballY),
-                        drawX(nearestTarget.x, nearestTarget.y),
-                        drawY(nearestTarget.x, nearestTarget.y),
-                        fallbackAimPaint
-                    )
-                }
-            }
-
+            // No fallback ray is drawn when the planner has no valid route.
+            // This prevents a single orange line from implying a calculated shot.
+            
             // Draw the simulated motion of every ball, not only the cue ball.
             // Ball id 0 is the cue; ids 1..N are the detected object balls.
             // These paths include post-collision motion and cushion rebounds.
