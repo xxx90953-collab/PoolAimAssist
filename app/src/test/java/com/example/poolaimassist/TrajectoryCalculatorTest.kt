@@ -57,3 +57,19 @@ class TrajectoryCalculatorTest {
         assertTrue(guides.isEmpty())
     }
 }
+
+    @Test
+    fun plannerIncludesBankShotWhenReboundsAreAllowed() {
+        val guides = TrajectoryCalculator.calculateAll(
+            cueX = 50f,
+            cueY = 100f,
+            detected = listOf(TrajectoryCalculator.Ball(150f, 100f, 10f)),
+            table = TrajectoryCalculator.Table(0f, 0f, 300f, 200f),
+            limit = 100,
+            maxCushionRebounds = 2
+        )
+
+        assertTrue("Planner should include at least one cushion route", guides.any { it.bankPoints.isNotEmpty() })
+        assertTrue("Bank routes should have finite scores", guides.filter { it.bankPoints.isNotEmpty() }.all { it.score.isFinite() })
+    }
+}
